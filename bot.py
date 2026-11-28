@@ -264,7 +264,7 @@ async def show_gate(update, context, greeting=False):
     subscribed, invited = await has_access(context.bot, user_id)
     greeting_text = (
         f"👋 *ASSALOMU ALAYKUM!*\n"
-        f"*{update.effective_user.first_name}*, Denov Avto Savdo botiga xush kelibsiz! 🚘❤️‍🔥\n\n"
+        f"*{update.effective_user.first_name}*, Denov Avto Savdo botiga xush kelibsiz! 🚘\n\n"
         "🚗 Avtomobilingizni kanalimizda *BEPUL* e’lon qiling.\n\n"
     ) if greeting else ""
     if not subscribed:
@@ -808,7 +808,7 @@ def format_ad(ad):
     currency_label = "$" if currency in ("dollar", "USD", "$") else "so‘m"
     extra = ad.get("extra", "")
     lines = [
-        f"🚗❤️‍🔥 {model} SOTILADI!",
+        f"🚗🔥 {model} SOTILADI!",
         f"📅 Ishlab chiqarilgan yili: {ad.get('year', 'Ko‘rsatilmagan')}-yil ({position})",
         f"⚙️ Dvigatel hajmi: {ad.get('engine') or 'Ko‘rsatilmagan'}",
         f"⚙️ Uzatish qutisi: {ad.get('transmission') or 'Ko‘rsatilmagan'}",
