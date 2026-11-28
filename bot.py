@@ -1,19 +1,31 @@
-import os, re, sqlite3, logging
-from datetime import datetime
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Denov Avto Savdo Telegram bot.
+
+Requires: python-telegram-bot==21.6
+Environment: BOT_TOKEN, ADMIN_ID, CHANNEL_ID, CHANNEL_URL,
+             POST_CHANNEL_ID (optional), GROUP_ID (optional), DATABASE_PATH (optional).
+"""
+import os
+import re
+import sqlite3
+import logging
+from datetime import datetime, timezone
+from typing import Dict, Any, List, Optional
+
 from telegram import (
     Update, InlineKeyboardButton, InlineKeyboardMarkup,
     ReplyKeyboardMarkup, KeyboardButton, InputMediaPhoto,
-    ChatPermissions
+    ChatPermissions,
 )
 from telegram.constants import ChatMemberStatus
 from telegram.error import TelegramError
 from telegram.ext import (
-    Application, CommandHandler, MessageHandler,
-    CallbackQueryHandler, ChatMemberHandler,
-    ConversationHandler, ContextTypes, filters
+    Application, CommandHandler, MessageHandler, CallbackQueryHandler,
+    ChatMemberHandler, ConversationHandler, ContextTypes, filters,
 )
 
-# ===================== SOZLAMALAR =====================
+# ------------------------- CONFIG -------------------------
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_ID = int(os.getenv("ADMIN_ID", "8545646821"))
 MAIN_CHANNEL = os.getenv("CHANNEL_ID", "@denov_avto_savdo").strip()
@@ -25,15 +37,24 @@ ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "@DAS_Admin").strip()
 DB_PATH = os.getenv("DATABASE_PATH", "bot_data.sqlite3")
 MAX_PHOTOS = 10
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+logging.basicConfig(
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    level=logging.INFO,
+)
 log = logging.getLogger("DenovAvtoSavdo")
 
-(MODEL, YEAR, POSITION, ENGINE, TRANSMISSION, MILEAGE, FUEL, COLOR, BODY,
- DRIVE, PAINT, CURRENCY, PRICE, EXTRA, LOCATION, PHONE, PHOTOS, REVIEW, EDIT) = range(19)
+# Conversation states
+(
+    MODEL, YEAR, POSITION, ENGINE, TRANSMISSION, MILEAGE, FUEL, COLOR,
+    BODY, DRIVE, PAINT, CURRENCY, PRICE, EXTRA, LOCATION, PHONE,
+    PHOTOS, REVIEW,
+) = range(18)
 
 BACK_TEXT = "⬅️ Orqaga qaytish"
 RESTART_TEXT = "🔄 Boshidan boshlash"
 BOT_RESTART_TEXT = "♻️ Botni qayta ishga tushirish"
+PHOTOS_DONE_TEXT = "✅ Rasmlar tayyor"
+PHOTOS_MORE_TEXT = "📸 Hali tayyor emas, yana rasm yuboraman"
 MENU_AD = "🚘 E’lon berish"
 MENU_MY = "📋 Mening e’lonlarim"
 MENU_RULES = "📜 E’lon berish shartlari"
@@ -44,17 +65,18 @@ WELCOME_TEXT = """🚘 DENOV AVTO SAVDO BOTIGA XUSH KELIBSIZ!
 Assalomu alaykum! Ushbu bot orqali avtomobilingizni sotish uchun e’lon berishingiz mumkin.
 
 📋 BOT QANDAY ISHLAYDI?
-1. Kanalga obuna bo‘lasiz va shartlarga rozilik bildirasiz.
-2. Avtomobil haqidagi savollarga javob berasiz.
-3. 10 tagacha rasm yuborasiz.
-4. E’loningizni tekshirib, kerak bo‘lsa tahrirlaysiz.
-5. E’lon admin ko‘rigiga yuboriladi.
-6. Admin tasdiqlasa, e’lon kanalga joylanadi.
+1. Kanalga obuna bo‘lasiz.
+2. E’lon berish shartlari bilan tanishib, rozilik bildirasiz.
+3. Avtomobil haqidagi savollarga javob berasiz.
+4. Rasmlarni yuborasiz.
+5. E’loningizni tekshirib, kerak bo‘lsa tahrirlaysiz.
+6. E’lon admin ko‘rigiga yuboriladi.
+7. Admin tasdiqlasa, kanalga joylanadi.
 
 📌 E’LON BERISH SHARTLARI
 • E’lon joylashtirish bepul.
-• Ma’lumotlar to‘g‘ri va aniq bo‘lishi kerak.
-• Yolg‘on yoki chalg‘ituvchi ma’lumot yuborish taqiqlanadi.
+• Ma’lumotlarni to‘g‘ri va aniq kiriting.
+• Yolg‘on yoki chalg‘ituvchi ma’lumot yubormang.
 • E’lon admin tomonidan tekshiriladi va tasdiqlangandan keyin kanalga joylanadi.
 
 ⚠️ DIQQAT! MUHIM OGOHLANTIRISH
@@ -70,442 +92,567 @@ Assalomu alaykum! Ushbu bot orqali avtomobilingizni sotish uchun e’lon berishi
 
 Hurmat bilan, Denov Avto Savdo admini!"""
 
-# ===================== BAZA =====================
+# ------------------------- DATABASE -------------------------
 def db():
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(DB_PATH, timeout=30)
     con.row_factory = sqlite3.Row
     return con
 
-def init_db():
-    with db() as con:
-        con.execute("""CREATE TABLE IF NOT EXISTS users(
-            user_id INTEGER PRIMARY KEY, invite_link TEXT,
-            invite_count INTEGER NOT NULL DEFAULT 0,
-            joined_at TEXT, terms_accepted INTEGER NOT NULL DEFAULT 0)""")
 
-        cols = {r[1] for r in con.execute("PRAGMA table_info(users)")}
-        if "terms_accepted" not in cols:
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def init_db():
+    """Create tables and migrate old SQLite database without deleting data."""
+    with db() as con:
+        con.execute("""CREATE TABLE IF NOT EXISTS users (
+            user_id INTEGER PRIMARY KEY,
+            invite_link TEXT,
+            invite_count INTEGER NOT NULL DEFAULT 0,
+            joined_at TEXT,
+            terms_accepted INTEGER NOT NULL DEFAULT 0
+        )""")
+        user_cols = {r[1] for r in con.execute("PRAGMA table_info(users)")}
+        if "terms_accepted" not in user_cols:
             con.execute("ALTER TABLE users ADD COLUMN terms_accepted INTEGER NOT NULL DEFAULT 0")
 
-        con.execute("""CREATE TABLE IF NOT EXISTS counted_joins(
-            user_id INTEGER NOT NULL, new_member_id INTEGER NOT NULL UNIQUE,
-            joined_at TEXT)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS counted_joins (
+            user_id INTEGER NOT NULL,
+            new_member_id INTEGER NOT NULL UNIQUE,
+            joined_at TEXT
+        )""")
 
-        con.execute("""CREATE TABLE IF NOT EXISTS ads(
-            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+        con.execute("""CREATE TABLE IF NOT EXISTS ads (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
             model TEXT, year TEXT, position TEXT, engine TEXT, transmission TEXT,
-            mileage TEXT, fuel TEXT, color TEXT, body TEXT, drive TEXT, paint TEXT,
-            price TEXT, currency TEXT, extra TEXT, location TEXT, phone TEXT,
-            photos TEXT, status TEXT DEFAULT 'draft',
-            channel_message_id INTEGER, created_at TEXT)""")
+            mileage TEXT, fuel TEXT, color TEXT, body TEXT, drive TEXT,
+            paint TEXT, price TEXT, currency TEXT, extra TEXT, location TEXT,
+            phone TEXT, photos TEXT, status TEXT DEFAULT 'draft',
+            channel_message_id INTEGER, created_at TEXT
+        )""")
+        ad_cols = {r[1] for r in con.execute("PRAGMA table_info(ads)")}
+        for col in ("engine", "transmission", "body", "drive"):
+            if col not in ad_cols:
+                con.execute(f"ALTER TABLE ads ADD COLUMN {col} TEXT")
 
-        cols = {r[1] for r in con.execute("PRAGMA table_info(ads)")}
-        for name in ("engine", "transmission", "body", "drive"):
-            if name not in cols:
-                con.execute(f"ALTER TABLE ads ADD COLUMN {name} TEXT")
+        con.execute("""CREATE TABLE IF NOT EXISTS ad_photos (
+            ad_id INTEGER NOT NULL,
+            file_id TEXT NOT NULL,
+            PRIMARY KEY(ad_id, file_id)
+        )""")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_ads_user ON ads(user_id, id)")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_ads_status ON ads(status, id)")
 
-        con.execute("""CREATE TABLE IF NOT EXISTS ad_photos(
-            ad_id INTEGER NOT NULL, file_id TEXT NOT NULL,
-            PRIMARY KEY(ad_id,file_id))""")
 
-def ensure_user(uid):
+def ensure_user(uid: int):
     with db() as con:
         con.execute(
-            "INSERT OR IGNORE INTO users(user_id,joined_at) VALUES(?,?)",
-            (uid, datetime.utcnow().isoformat())
+            "INSERT OR IGNORE INTO users(user_id, joined_at) VALUES(?,?)",
+            (uid, now_iso()),
         )
 
-def accepted_terms(uid):
+
+def get_user(uid: int):
     ensure_user(uid)
     with db() as con:
-        row = con.execute(
-            "SELECT terms_accepted FROM users WHERE user_id=?", (uid,)
-        ).fetchone()
-        return bool(row and row[0])
+        return con.execute("SELECT * FROM users WHERE user_id=?", (uid,)).fetchone()
 
-def accept_terms(uid):
+
+def set_invite(uid: int, link: str):
     with db() as con:
-        con.execute(
-            "UPDATE users SET terms_accepted=1 WHERE user_id=?", (uid,)
-        )
+        con.execute("UPDATE users SET invite_link=? WHERE user_id=?", (link, uid))
 
-def get_ad(ad_id):
+
+def add_join(inviter_id: int, new_member_id: int) -> bool:
+    if inviter_id == new_member_id:
+        return False
+    with db() as con:
+        try:
+            con.execute(
+                "INSERT INTO counted_joins(user_id,new_member_id,joined_at) VALUES(?,?,?)",
+                (inviter_id, new_member_id, now_iso()),
+            )
+            con.execute("UPDATE users SET invite_count=invite_count+1 WHERE user_id=?", (inviter_id,))
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+
+async def get_personal_invite(update, context):
+    uid = update.effective_user.id
+    row = get_user(uid)
+    if row["invite_link"]:
+        link = row["invite_link"]
+    else:
+        try:
+            invite = await context.bot.create_chat_invite_link(
+                chat_id=GROUP_ID, name=f"taklif-{uid}", creates_join_request=False
+            )
+            link = invite.invite_link
+            set_invite(uid, link)
+        except TelegramError as exc:
+            log.exception("Taklif havolasi yaratilmadi: %s", exc)
+            await update.effective_message.reply_text(
+                "❌ Taklif havolasi yaratilmadi. Bot guruhda administrator ekanini tekshiring.",
+                reply_markup=main_menu(),
+            )
+            return
+    row = get_user(uid)
+    await update.effective_message.reply_text(
+        f"👥 Shaxsiy taklif havolangiz:\n{link}\n\nHisoblangan yangi a’zolar: {row['invite_count']}",
+        reply_markup=main_menu(),
+    )
+
+
+def accepted_terms(uid: int) -> bool:
+    row = get_user(uid)
+    return bool(row and row["terms_accepted"])
+
+
+def accept_terms(uid: int):
+    with db() as con:
+        con.execute("UPDATE users SET terms_accepted=1 WHERE user_id=?", (uid,))
+
+
+def get_ad(ad_id: int):
     with db() as con:
         ad = con.execute("SELECT * FROM ads WHERE id=?", (ad_id,)).fetchone()
         photos = con.execute(
-            "SELECT file_id FROM ad_photos WHERE ad_id=? ORDER BY rowid",
-            (ad_id,)
+            "SELECT file_id FROM ad_photos WHERE ad_id=? ORDER BY rowid", (ad_id,)
         ).fetchall()
-    return ad, [x["file_id"] for x in photos]
+    return ad, [p["file_id"] for p in photos]
 
-def save_ad(uid, data, status="draft", ad_id=None):
-    fields = (
-        "model","year","position","engine","transmission","mileage",
-        "fuel","color","body","drive","paint","price","currency",
-        "extra","location","phone"
-    )
+
+def save_ad(uid: int, data: Dict[str, Any], status: str = "draft", ad_id: Optional[int] = None) -> int:
+    fields = ["model", "year", "position", "engine", "transmission", "mileage",
+              "fuel", "color", "body", "drive", "paint", "price", "currency",
+              "extra", "location", "phone"]
     values = [data.get(k, "") for k in fields]
-
     with db() as con:
-        if ad_id:
-            con.execute(
-                "UPDATE ads SET " +
-                ",".join(f"{k}=?" for k in fields) +
-                ",status=? WHERE id=? AND user_id=?",
-                values + [status, ad_id, uid]
-            )
-            con.execute("DELETE FROM ad_photos WHERE ad_id=?", (ad_id,))
-            new_id = ad_id
+        if ad_id is None:
+            sql = ("INSERT INTO ads(user_id," + ",".join(fields) +
+                   ",status,created_at) VALUES(" + ",".join(["?"] * (len(fields) + 3)) + ")")
+            cur = con.execute(sql, [uid] + values + [status, now_iso()])
+            ad_id = int(cur.lastrowid)
         else:
             cur = con.execute(
-                "INSERT INTO ads(user_id," + ",".join(fields) +
-                ",status,created_at) VALUES(" +
-                ",".join(["?"] * (len(fields) + 3)) + ")",
-                [uid] + values + [status, datetime.utcnow().isoformat()]
+                "UPDATE ads SET " + ",".join(f"{f}=?" for f in fields) +
+                ",status=? WHERE id=? AND user_id=?",
+                values + [status, ad_id, uid],
             )
-            new_id = cur.lastrowid
-
+            if cur.rowcount != 1:
+                raise ValueError("E’lon topilmadi yoki foydalanuvchiga tegishli emas")
+            con.execute("DELETE FROM ad_photos WHERE ad_id=?", (ad_id,))
         for fid in data.get("photos", []):
+            con.execute("INSERT OR IGNORE INTO ad_photos(ad_id, file_id) VALUES(?, ?)", (ad_id, fid))
+    return ad_id
+
+
+def update_ad_field(ad_id: int, field: str, value: str):
+    allowed = {"model", "year", "position", "engine", "transmission", "mileage",
+               "fuel", "color", "body", "drive", "paint", "price", "currency",
+               "extra", "location", "phone"}
+    if field not in allowed:
+        raise ValueError("Noto‘g‘ri maydon")
+    with db() as con:
+        cur = con.execute(
+            f"UPDATE ads SET {field}=? WHERE id=? AND status='waiting_admin'",
+            (value, ad_id),
+        )
+        if cur.rowcount != 1:
+            raise ValueError("E’lon tahrirlash uchun mavjud emas")
+
+
+def replace_ad_photos(ad_id: int, photos: List[str]):
+    with db() as con:
+        row = con.execute("SELECT status FROM ads WHERE id=?", (ad_id,)).fetchone()
+        if not row or row["status"] != "waiting_admin":
+            raise ValueError("E’lon tahrirlash uchun mavjud emas")
+        con.execute("DELETE FROM ad_photos WHERE ad_id=?", (ad_id,))
+        for fid in photos[:MAX_PHOTOS]:
             con.execute(
                 "INSERT OR IGNORE INTO ad_photos(ad_id,file_id) VALUES(?,?)",
-                (new_id, fid)
+                (ad_id, fid),
             )
-    return new_id
 
-# ===================== MENYU / OBUNA =====================
+
+def set_ad_status(ad_id: int, old: str, new: str) -> bool:
+    with db() as con:
+        cur = con.execute(
+            "UPDATE ads SET status=? WHERE id=? AND status=?",
+            (new, ad_id, old),
+        )
+        return cur.rowcount == 1
+
+
+# ------------------------- KEYBOARDS / ACCESS -------------------------
 def main_menu():
     return ReplyKeyboardMarkup(
         [[MENU_AD], [MENU_MY], [MENU_RULES], [MENU_ADMIN]],
-        resize_keyboard=True, is_persistent=True
+        resize_keyboard=True,
+        is_persistent=True,
     )
+
 
 def nav_keyboard():
     return ReplyKeyboardMarkup(
-        [[BACK_TEXT, RESTART_TEXT], [BOT_RESTART_TEXT]],
-        resize_keyboard=True, is_persistent=True
+        [[KeyboardButton(BACK_TEXT), KeyboardButton(RESTART_TEXT)],
+         [KeyboardButton(BOT_RESTART_TEXT)]],
+        resize_keyboard=True,
+        is_persistent=True,
     )
+
+
+def photo_keyboard():
+    return ReplyKeyboardMarkup(
+        [[PHOTOS_DONE_TEXT], [PHOTOS_MORE_TEXT],
+         [BACK_TEXT, RESTART_TEXT], [BOT_RESTART_TEXT]],
+        resize_keyboard=True,
+        is_persistent=True,
+    )
+
 
 def access_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("📢 Kanalga obuna bo‘lish", url=MAIN_CHANNEL_URL)],
-        [InlineKeyboardButton("✅ Shartlarga roziman", callback_data="accept_terms")],
-        [InlineKeyboardButton("🔄 Obunani tekshirish", callback_data="check_access")]
+        [InlineKeyboardButton("✅ Shartlarga roziman", callback_data="terms_accept")],
+        [InlineKeyboardButton("🔄 Obunani tekshirish", callback_data="access_check")],
     ])
 
-async def is_subscribed(bot, uid):
+
+async def is_subscribed(bot, uid: int) -> bool:
     try:
-        m = await bot.get_chat_member(MAIN_CHANNEL, uid)
-        return m.status in (
+        member = await bot.get_chat_member(MAIN_CHANNEL, uid)
+        return member.status in (
             ChatMemberStatus.MEMBER,
             ChatMemberStatus.ADMINISTRATOR,
-            ChatMemberStatus.OWNER
+            ChatMemberStatus.OWNER,
         )
-    except TelegramError as e:
-        log.warning("Obunani tekshirish xatosi: %s", e)
+    except TelegramError as exc:
+        log.warning("Kanal obunasini tekshirishda xato: %s", exc)
         return False
 
-async def show_start(update, context):
-    uid = update.effective_user.id
-    ensure_user(uid)
 
-    if accepted_terms(uid) and await is_subscribed(context.bot, uid):
-        await update.effective_message.reply_text(
-            "👋 Xush kelibsiz! Asosiy menyudan kerakli bo‘limni tanlang 👇",
-            reply_markup=main_menu()
+async def has_user_access(bot, uid: int) -> bool:
+    return await is_subscribed(bot, uid) and accepted_terms(uid)
+
+
+async def show_start_message(message, user, context):
+    ensure_user(user.id)
+    if accepted_terms(user.id) and await is_subscribed(context.bot, user.id):
+        await message.reply_text(
+            "👋 Xush kelibsiz!\n\n👇 Pastdagi menyudan kerakli bo‘limni tanlang.",
+            reply_markup=main_menu(),
         )
     else:
-        await update.effective_message.reply_text(
-            WELCOME_TEXT +
-            "\n\nDavom etish uchun kanalga obuna bo‘ling va shartlarga rozilik bildiring.",
-            reply_markup=access_keyboard()
+        await message.reply_text(
+            WELCOME_TEXT + "\n\nDavom etish uchun kanalga obuna bo‘ling va shartlarga rozilik bildiring.",
+            reply_markup=access_keyboard(),
         )
+
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
-    await show_start(update, context)
+    await show_start_message(update.effective_message, update.effective_user, context)
     return ConversationHandler.END
 
-async def access_callback(update, context):
+
+async def access_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     uid = q.from_user.id
     ensure_user(uid)
 
-    if q.data == "accept_terms":
+    if q.data == "terms_accept":
         if not await is_subscribed(context.bot, uid):
             await q.message.reply_text(
-                "Avval kanalga obuna bo‘ling, keyin obunani tekshiring.",
-                reply_markup=access_keyboard()
+                "📢 Avval kanalga obuna bo‘ling, so‘ng obunani tekshiring.",
+                reply_markup=access_keyboard(),
             )
             return
-
         accept_terms(uid)
         await q.message.reply_text(
-            "✅ Shartlarga roziligingiz saqlandi. Xush kelibsiz!",
-            reply_markup=main_menu()
+            "✅ Shartlarga roziligingiz saqlandi. Xush kelibsiz!\n\n👇 Pastdagi menyudan kerakli bo‘limni tanlang.",
+            reply_markup=main_menu(),
         )
         return
 
     if await is_subscribed(context.bot, uid):
         if accepted_terms(uid):
-            await q.message.reply_text("🎉 Hammasi tayyor!", reply_markup=main_menu())
+            await q.message.reply_text(
+                "🎉 Kanal obunasi tasdiqlandi!\n\n👇 Pastdagi menyudan kerakli bo‘limni tanlang.",
+                reply_markup=main_menu(),
+            )
         else:
             await q.message.reply_text(
-                "Kanal obunasi tasdiqlandi. Endi shartlarga rozilik bildiring.",
-                reply_markup=access_keyboard()
+                "✅ Kanal obunasi tasdiqlandi. Endi shartlarga rozilik bildiring.",
+                reply_markup=access_keyboard(),
             )
     else:
         await q.message.reply_text(
-            "❌ Kanalga obuna aniqlanmadi. Obuna bo‘lib qayta tekshiring.",
-            reply_markup=access_keyboard()
+            "❌ Kanalga obuna aniqlanmadi. Obuna bo‘ling va qayta tekshiring.",
+            reply_markup=access_keyboard(),
         )
 
-async def require_access(update, context):
-    uid = update.effective_user.id
 
-    if not await is_subscribed(context.bot, uid):
-        await update.effective_message.reply_text(
-            "📢 Botdan foydalanish uchun kanalga obuna bo‘ling.",
-            reply_markup=access_keyboard()
-        )
-        return False
-
-    if not accepted_terms(uid):
-        await update.effective_message.reply_text(
-            WELCOME_TEXT + "\n\nShartlarga rozilik bildiring.",
-            reply_markup=access_keyboard()
-        )
-        return False
-
-    return True
-
-# ===================== ANKETA =====================
+# ------------------------- QUESTIONNAIRE -------------------------
 ORDER = [
-    MODEL,YEAR,POSITION,ENGINE,TRANSMISSION,MILEAGE,FUEL,COLOR,
-    BODY,DRIVE,PAINT,CURRENCY,PRICE,EXTRA,LOCATION,PHONE,PHOTOS
+    MODEL, YEAR, POSITION, ENGINE, TRANSMISSION, MILEAGE, FUEL, COLOR,
+    BODY, DRIVE, PAINT, CURRENCY, PRICE, EXTRA, LOCATION, PHONE, PHOTOS
 ]
 
 KEYS = {
-    MODEL:"model", YEAR:"year", POSITION:"position", ENGINE:"engine",
-    TRANSMISSION:"transmission", MILEAGE:"mileage", FUEL:"fuel",
-    COLOR:"color", BODY:"body", DRIVE:"drive", PAINT:"paint",
-    CURRENCY:"currency", PRICE:"price", EXTRA:"extra",
-    LOCATION:"location", PHONE:"phone", PHOTOS:"photos"
+    MODEL: "model", YEAR: "year", POSITION: "position", ENGINE: "engine",
+    TRANSMISSION: "transmission", MILEAGE: "mileage", FUEL: "fuel",
+    COLOR: "color", BODY: "body", DRIVE: "drive", PAINT: "paint",
+    CURRENCY: "currency", PRICE: "price", EXTRA: "extra", LOCATION: "location",
+    PHONE: "phone", PHOTOS: "photos",
 }
 
 PROMPTS = {
-    MODEL:"🚘 Avtomobil markasi va modelini yozing. Masalan: Chevrolet Matiz",
-    YEAR:"📅 Ishlab chiqarilgan yilini tanlang:",
-    POSITION:"🔢 Mashina pozitsiyasini tanlang:",
-    ENGINE:"⚙️ Dvigatel hajmini tanlang:",
-    TRANSMISSION:"⚙️ Uzatish qutisini tanlang:",
-    MILEAGE:"🛣 Yurgan masofasini yozing. Masalan: 161 000 km",
-    FUEL:"⛽️ Yoqilg‘i turini tanlang:",
-    COLOR:"🎨 Mashina rangini yozing. Bilinmasa: Ko‘rsatilmagan",
-    BODY:"🚗 Kuzov turini tanlang:",
-    DRIVE:"⚙️ Uzatma turini tanlang:",
-    PAINT:"🎨 Kraska holatini tanlang:",
-    CURRENCY:"💱 Valyuta turini tanlang:",
-    PRICE:"💰 Narxini yozing. Masalan: 45 mln yoki 9300",
-    EXTRA:"✏️ Qo‘shimcha ma’lumot yozing yoki Yo‘q deb yuboring.",
-    LOCATION:"📍 Manzilni yozing. Masalan: Surxondaryo, Denov",
-    PHONE:"📞 Telefon raqamingizni yozing. Masalan: +998900722406",
-    PHOTOS:"📸 Avtomobil rasmlarini yuboring. 10 tagacha rasm yuborishingiz mumkin. Rasmlar tugagach, pastdagi ‘Rasmlar tayyor’ tugmasini bosing."
+    MODEL: "🚘 Avtomobil markasi va modelini yozing. Masalan: Chevrolet Matiz",
+    YEAR: "📅 Ishlab chiqarilgan yilini tanlang:",
+    POSITION: "🔢 Mashina pozitsiyasini tanlang:",
+    ENGINE: "⚙️ Mashina dvigatel hajmini tanlang:",
+    TRANSMISSION: "⚙️ Uzatish qutisini tanlang:",
+    MILEAGE: "🛣 Yurgan masofasini yozing. Masalan: 161 000 km",
+    FUEL: "⛽️ Yoqilg‘i turini tanlang:",
+    COLOR: "🎨 Mashina rangini yozing. Bilinmasa: Ko‘rsatilmagan",
+    BODY: "🚗 Kuzov turini tanlang:",
+    DRIVE: "⚙️ Uzatma turini tanlang:",
+    PAINT: "🎨 Kraska holatini tanlang:",
+    CURRENCY: "💱 Valyuta turini tanlang:",
+    PRICE: "💰 Narxini yozing. Masalan: 45 mln yoki 9300",
+    EXTRA: "✏️ Qo‘shimcha ma’lumot yozing yoki ‘Yo‘q’ deb yuboring.",
+    LOCATION: "📍 Manzilni yozing. Masalan: Surxondaryo, Denov",
+    PHONE: "📞 Telefon raqamingizni yozing. Masalan: +998900722406",
+    PHOTOS: "📸 Avtomobil rasmlarini yuboring. 10 tagacha rasm yuborishingiz mumkin. Rasmlar tugagach, ‘✅ Rasmlar tayyor’ tugmasini bosing.",
 }
 
 OPTIONS = {
-    YEAR:[str(y) for y in range(1990,2028)],
-    POSITION:["1-pozitsiya","2-pozitsiya","3-pozitsiya","4-pozitsiya","5-pozitsiya","Standart","Full","LT","LS"],
-    ENGINE:["0.8","1.0","1.2","1.3","1.4","1.5","1.6","1.8","2.0","2.2","2.4","2.5","3.0","3.5","4.0"],
-    TRANSMISSION:["Mexanika","Avtomat","Variator (CVT)","Robot","DSG","Tiptronik"],
-    FUEL:["Benzin","Metan","Propan","Elektr","Gibrid"],
-    BODY:["Sedan","Xetchbek","Universal","Krossover","SUV","Kupe","Miniven","Pikap","Kabriolet","Liftbek"],
-    DRIVE:["Oldi","Orqa","To‘liq"],
-    PAINT:["Toza","Kraskasi bor","Qisman bo‘yalgan","To‘liq bo‘yalgan","Ko‘rsatilmagan"],
-    CURRENCY:["🇺🇿 So‘m","🇺🇸 Dollar"]
+    YEAR: [str(y) for y in range(1990, 2028)],
+    POSITION: [
+        "1-pozitsiya", "2-pozitsiya", "3-pozitsiya", "4-pozitsiya",
+        "5-pozitsiya", "Standart", "Full", "LT", "LS",
+    ],
+    ENGINE: [
+        "0.8", "1.0", "1.2", "1.3", "1.4", "1.5", "1.6", "1.8",
+        "2.0", "2.2", "2.4", "2.5", "3.0", "3.5", "4.0",
+    ],
+    TRANSMISSION: [
+        "Mexanika", "Avtomat", "Variator (CVT)", "Robot", "DSG", "Tiptronik",
+    ],
+    FUEL: [
+        "Benzin", "Metan", "Propan", "Elektr", "Gibrid",
+        "Benzin + Metan", "Benzin + Propan",
+    ],
+    BODY: [
+        "Sedan", "Xetchbek", "Universal", "Krossover", "SUV", "Kupe",
+        "Miniven", "Pikap", "Kabriolet", "Liftbek",
+    ],
+    DRIVE: ["Oldi", "Orqa", "To‘liq"],
+    PAINT: [
+        "Toza", "Kraskasi bor", "Qisman bo‘yalgan",
+        "To‘liq bo‘yalgan", "Pyatno bor", "Ko‘rsatilmagan",
+    ],
+    CURRENCY: ["🇺🇿 So‘m", "🇺🇸 Dollar"],
 }
 
-def choice_keyboard(state):
+CUSTOM_STATES = {POSITION, ENGINE, TRANSMISSION, FUEL, BODY}
+
+
+def current_ad(context):
+    return context.user_data.setdefault("ad", {"photos": []})
+
+
+def choice_keyboard(state: int):
     opts = OPTIONS[state]
+    per_row = 3 if state in (YEAR, ENGINE, POSITION) else 2
     rows = []
-    per = 3 if state in (YEAR, ENGINE, POSITION) else 2
-
-    for i in range(0, len(opts), per):
+    for i in range(0, len(opts), per_row):
         rows.append([
-            InlineKeyboardButton(
-                x, callback_data="pick:" + str(state) + ":" + str(i+j)
-            )
-            for j, x in enumerate(opts[i:i+per])
+            InlineKeyboardButton(v, callback_data=f"pick:{state}:{i+j}")
+            for j, v in enumerate(opts[i:i + per_row])
         ])
-
-    if state in (POSITION, ENGINE, TRANSMISSION, FUEL, BODY):
+    if state in CUSTOM_STATES:
         rows.append([
             InlineKeyboardButton(
                 "✏️ Boshqa qiymatni yozish",
-                callback_data=f"custom:{state}"
+                callback_data=f"custom:{state}",
             )
         ])
-
     return InlineKeyboardMarkup(rows)
 
-def nav_or_menu_filter():
-    return filters.Regex(
-        r"^(⬅️ Orqaga qaytish|🔄 Boshidan boshlash|♻️ Botni qayta ishga tushirish|🚘 E’lon berish|📋 Mening e’lonlarim|📜 E’lon berish shartlari|👨‍💻 Administrator bilan bog‘lanish)$"
-    )
 
-async def ask_step(message, context, state, notice=None):
+async def ask_step(message, context, state: int, notice: Optional[str] = None):
     context.user_data["step"] = state
-    txt = (notice + "\n\n" if notice else "") + PROMPTS[state]
+    prompt = (notice + "\n\n" if notice else "") + PROMPTS[state]
 
     if state == PHOTOS:
-        kb = ReplyKeyboardMarkup([
-            ["✅ Rasmlar tayyor"],
-            ["📸 Hali tayyor emas, yana rasm yuboraman"],
-            [BACK_TEXT, RESTART_TEXT],
-            [BOT_RESTART_TEXT]
-        ], resize_keyboard=True, is_persistent=True)
-        await message.reply_text(txt, reply_markup=kb)
-
+        await message.reply_text(prompt, reply_markup=photo_keyboard())
     elif state in OPTIONS:
-        await message.reply_text(txt, reply_markup=choice_keyboard(state))
+        await message.reply_text(prompt, reply_markup=choice_keyboard(state))
         await message.reply_text(
             "⬇️ Navigatsiya tugmalari pastda.",
-            reply_markup=nav_keyboard()
+            reply_markup=nav_keyboard(),
         )
     else:
-        await message.reply_text(txt, reply_markup=nav_keyboard())
+        await message.reply_text(prompt, reply_markup=nav_keyboard())
 
-async def begin_ad(update, context):
-    if not await require_access(update, context):
+
+async def begin_ad(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await has_user_access(context.bot, update.effective_user.id):
+        await show_start_message(
+            update.effective_message, update.effective_user, context
+        )
         return ConversationHandler.END
 
-    context.user_data["ad"] = {"photos":[]}
+    context.user_data["ad"] = {"photos": []}
     context.user_data.pop("edit_field", None)
     await ask_step(update.effective_message, context, MODEL)
     return MODEL
 
+
 async def restart_ad(update, context):
-    context.user_data.pop("pending_ad_id", None)
+    context.user_data["ad"] = {"photos": []}
     context.user_data.pop("edit_field", None)
-    context.user_data["ad"] = {"photos":[]}
+    context.user_data.pop("pending_ad_id", None)
     await ask_step(
         update.effective_message, context, MODEL,
-        "🔄 Yangi e’lon boshlandi."
+        "🔄 Yangi e’lon boshlandi.",
     )
     return MODEL
 
-async def back_step(update, context):
-    cur = context.user_data.get("step", MODEL)
 
-    if cur == REVIEW:
+async def back_step(update, context):
+    state = context.user_data.get("step", MODEL)
+
+    if state == REVIEW:
         await show_preview(update.effective_message, context)
         return REVIEW
 
-    if cur == PHOTOS:
-        prev = PHONE
-    else:
-        idx = ORDER.index(cur) if cur in ORDER else 0
-        if idx == 0:
-            await update.effective_message.reply_text(
-                "Bu birinchi savol. Boshidan boshlash tugmasidan foydalaning.",
-                reply_markup=nav_keyboard()
-            )
-            return MODEL
-        prev = ORDER[idx-1]
+    try:
+        idx = ORDER.index(state)
+    except ValueError:
+        idx = 0
 
-    await ask_step(update.effective_message, context, prev)
-    return prev
+    if idx <= 0:
+        await update.effective_message.reply_text(
+            "Bu birinchi savol. Boshidan boshlash tugmasidan foydalaning.",
+            reply_markup=nav_keyboard(),
+        )
+        return MODEL
+
+    previous = ORDER[idx - 1]
+    await ask_step(update.effective_message, context, previous)
+    return previous
+
+
+NAV_TEXTS = {BACK_TEXT, RESTART_TEXT, BOT_RESTART_TEXT}
+MENU_TEXTS = {MENU_AD, MENU_MY, MENU_RULES, MENU_ADMIN}
+
 
 async def nav_or_menu(update, context):
-    t = update.effective_message.text.strip()
+    text = (update.effective_message.text or "").strip()
 
-    if t == BACK_TEXT:
+    if text == BACK_TEXT:
         return await back_step(update, context)
 
-    if t == RESTART_TEXT:
+    if text == RESTART_TEXT:
         return await restart_ad(update, context)
 
-    if t == BOT_RESTART_TEXT:
+    if text == BOT_RESTART_TEXT:
         context.user_data.clear()
-        await show_start(update, context)
+        await show_start_message(
+            update.effective_message, update.effective_user, context
+        )
         return ConversationHandler.END
 
-    return await menu_handler(update, context)
+    if text in MENU_TEXTS:
+        return await menu_handler(update, context)
 
-async def get_text(update, context):
+    return context.user_data.get("step", MODEL)
+
+
+async def text_answer(update, context):
     state = context.user_data.get("step", MODEL)
-    val = (update.message.text or "").strip()
+    text = (update.message.text or "").strip()
 
-    if not val:
+    if not text:
         await update.message.reply_text(
             "Iltimos, javobni yozing.", reply_markup=nav_keyboard()
         )
         return state
 
-    if state == YEAR and (not val.isdigit() or not 1990 <= int(val) <= 2027):
-        await ask_step(
-            update.message, context, YEAR,
-            "⚠️ 1990–2027 oralig‘idagi yilni tanlang."
+    if state == YEAR and (
+        not text.isdigit() or not 1990 <= int(text) <= 2027
+    ):
+        await update.message.reply_text(
+            "Yil 1990–2027 oralig‘ida bo‘lishi kerak.",
+            reply_markup=choice_keyboard(YEAR),
         )
         return YEAR
 
-    if state == PHONE and len(re.sub(r"\D", "", val)) < 9:
+    if state == PHONE and len(re.sub(r"\D", "", text)) < 9:
         await update.message.reply_text(
-            "Telefon raqami to‘liq emas. Qayta kiriting.",
-            reply_markup=nav_keyboard()
+            "Telefon raqami to‘liq emas. Qayta yozing.",
+            reply_markup=nav_keyboard(),
         )
         return PHONE
 
-    if state == EXTRA and val.lower() in ("yo‘q","yoq","yo'q","-"):
-        val = ""
+    if state == EXTRA and text.lower() in ("yo‘q", "yoq", "yo'q", "-"):
+        text = ""
 
-    ad = context.user_data.setdefault("ad", {"photos":[]})
-    ad[KEYS[state]] = val
+    current_ad(context)[KEYS[state]] = text
 
-    if context.user_data.get("edit_field"):
-        context.user_data.pop("edit_field", None)
+    if context.user_data.pop("edit_field", False):
         await show_preview(update.message, context)
         return REVIEW
 
-    idx = ORDER.index(state)
-    nxt = ORDER[idx+1]
-    await ask_step(update.message, context, nxt)
-    return nxt
+    next_state = ORDER[ORDER.index(state) + 1]
+    await ask_step(update.message, context, next_state)
+    return next_state
+
 
 async def choice_callback(update, context):
     q = update.callback_query
     await q.answer()
     parts = q.data.split(":")
+    state = int(parts[1])
 
     if parts[0] == "custom":
-        state = int(parts[1])
         context.user_data["step"] = state
+        context.user_data["edit_field"] = bool(
+            context.user_data.get("edit_field")
+        )
         await q.message.reply_text(
-            "✏️ Qiymatni yozib yuboring.",
-            reply_markup=nav_keyboard()
+            "✏️ Kerakli qiymatni yozing:",
+            reply_markup=nav_keyboard(),
         )
         return state
 
-    state = int(parts[1])
     index = int(parts[2])
     value = OPTIONS[state][index]
 
     if state == CURRENCY:
         value = "so‘m" if "So‘m" in value else "dollar"
 
-    context.user_data.setdefault("ad", {"photos":[]})[KEYS[state]] = value
+    current_ad(context)[KEYS[state]] = value
 
-    if context.user_data.get("edit_field"):
-        context.user_data.pop("edit_field", None)
+    if context.user_data.pop("edit_field", False):
         await show_preview(q.message, context)
         return REVIEW
 
-    nxt = ORDER[ORDER.index(state)+1]
-    await ask_step(q.message, context, nxt)
-    return nxt
+    next_state = ORDER[ORDER.index(state) + 1]
+    await ask_step(q.message, context, next_state)
+    return next_state
 
-async def get_photos(update, context):
-    ad = context.user_data.setdefault("ad", {"photos":[]})
+
+async def photo_answer(update, context):
+    ad = current_ad(context)
+    text = (update.message.text or "").strip()
 
     if update.message.photo:
         fid = update.message.photo[-1].file_id
@@ -514,7 +661,7 @@ async def get_photos(update, context):
             if len(ad["photos"]) >= MAX_PHOTOS:
                 await update.message.reply_text(
                     f"⚠️ Eng ko‘pi bilan {MAX_PHOTOS} ta rasm yuborish mumkin.",
-                    reply_markup=nav_keyboard()
+                    reply_markup=photo_keyboard(),
                 )
                 return PHOTOS
             ad["photos"].append(fid)
@@ -522,219 +669,194 @@ async def get_photos(update, context):
         await update.message.reply_text(
             f"✅ Rasm qabul qilindi: {len(ad['photos'])}/{MAX_PHOTOS}. "
             "Yana rasm yuboring yoki tayyor tugmasini bosing.",
-            reply_markup=ReplyKeyboardMarkup([
-                ["✅ Rasmlar tayyor"],
-                ["📸 Hali tayyor emas, yana rasm yuboraman"],
-                [BACK_TEXT, RESTART_TEXT],
-                [BOT_RESTART_TEXT]
-            ], resize_keyboard=True, is_persistent=True)
+            reply_markup=photo_keyboard(),
         )
         return PHOTOS
 
-    t = (update.message.text or "").strip()
-
-    if t == "📸 Hali tayyor emas, yana rasm yuboraman":
+    if text == PHOTOS_MORE_TEXT:
         await update.message.reply_text(
             "Mayli, yana rasmlarni yuboravering.",
-            reply_markup=nav_keyboard()
+            reply_markup=photo_keyboard(),
         )
         return PHOTOS
 
-    if t != "✅ Rasmlar tayyor":
+    if text != PHOTOS_DONE_TEXT:
         await update.message.reply_text(
             "Rasm yuboring yoki ‘✅ Rasmlar tayyor’ tugmasini bosing.",
-            reply_markup=nav_keyboard()
+            reply_markup=photo_keyboard(),
         )
         return PHOTOS
 
     if not ad["photos"]:
         await update.message.reply_text(
             "Avval kamida bitta rasm yuboring.",
-            reply_markup=nav_keyboard()
+            reply_markup=photo_keyboard(),
         )
         return PHOTOS
 
-    context.user_data["step"] = REVIEW
     await show_preview(update.message, context)
     return REVIEW
 
-# ===================== E'LON FORMAT / PREVIEW =====================
-def format_ad(ad):
-    currency = ad.get("currency") or "so‘m"
+
+# ------------------------- AD FORMAT / USER PREVIEW -------------------------
+def format_ad(ad: Dict[str, Any]) -> str:
+    year = str(ad.get("year") or "Ko‘rsatilmagan")
+    if year != "Ko‘rsatilmagan" and not year.endswith("-yil"):
+        year += "-yil"
 
     lines = [
-        f"🚗❤️‍🔥 {ad.get('model','Avtomobil')} SOTILADI!",
-        f"📅 Ishlab chiqarilgan yili: {ad.get('year','Ko‘rsatilmagan')}-yil ({ad.get('position','Ko‘rsatilmagan')})",
+        f"🚗❤️‍🔥 {ad.get('model') or 'Avtomobil'} SOTILADI!",
+        f"📅 Ishlab chiqarilgan yili: {year} ({ad.get('position') or 'Ko‘rsatilmagan'})",
         f"⚙️ Dvigatel hajmi: {ad.get('engine') or 'Ko‘rsatilmagan'}",
         f"⚙️ Uzatish qutisi: {ad.get('transmission') or 'Ko‘rsatilmagan'}",
-        f"🛣 Yurgan masofasi: {ad.get('mileage','Ko‘rsatilmagan')}",
-        f"⛽️ Yoqilg‘i turi: {ad.get('fuel','Ko‘rsatilmagan')}",
+        f"🛣 Yurgan masofasi: {ad.get('mileage') or 'Ko‘rsatilmagan'}",
+        f"⛽️ Yoqilg‘i turi: {ad.get('fuel') or 'Ko‘rsatilmagan'}",
         f"🎨 Rangi: {ad.get('color') or 'Ko‘rsatilmagan'}",
         f"🚗 Kuzov: {ad.get('body') or 'Ko‘rsatilmagan'}",
         f"⚙️ Uzatma: {ad.get('drive') or 'Ko‘rsatilmagan'}",
-        f"🎨 Kraska holati: {ad.get('paint','Ko‘rsatilmagan')}",
-        f"💰 Narxi: {ad.get('price','Kelishiladi')} {currency}"
+        f"🎨 Kraska holati: {ad.get('paint') or 'Ko‘rsatilmagan'}",
+        f"💰 Narxi: {ad.get('price') or 'Kelishiladi'} {ad.get('currency') or 'so‘m'}",
     ]
 
     if ad.get("extra"):
-        lines += ["✏️ Qo‘shimcha ma’lumot:", ad["extra"]]
+        lines += ["✏️ Qo‘shimcha ma’lumot:", str(ad["extra"])]
 
     lines += [
-        f"📍 Manzil: {ad.get('location','Ko‘rsatilmagan')}",
-        f"📞 Aloqa uchun: {ad.get('phone','Ko‘rsatilmagan')}",
+        f"📍 Manzil: {ad.get('location') or 'Ko‘rsatilmagan'}",
+        f"📞 Aloqa uchun: {ad.get('phone') or 'Ko‘rsatilmagan'}",
         "⤵️⤵️⤵️⤵️⤵️⤵️",
         "",
-        "DenovAvtoSavdo"
+        "DenovAvtoSavdo",
     ]
     return "\n".join(lines)
 
+
 EDIT_FIELDS = [
-    (MODEL,"🚘 Model"),(YEAR,"📅 Yil"),(POSITION,"🔢 Pozitsiya"),
-    (ENGINE,"⚙️ Dvigatel"),(TRANSMISSION,"⚙️ Uzatish qutisi"),
-    (MILEAGE,"🛣 Yurgan masofa"),(FUEL,"⛽ Yoqilg‘i"),
-    (COLOR,"🎨 Rang"),(BODY,"🚗 Kuzov"),(DRIVE,"⚙️ Uzatma"),
-    (PAINT,"🎨 Kraska"),(CURRENCY,"💱 Valyuta"),(PRICE,"💰 Narx"),
-    (EXTRA,"✏️ Qo‘shimcha ma’lumot"),(LOCATION,"📍 Manzil"),
-    (PHONE,"📞 Telefon"),(PHOTOS,"📸 Rasmlar")
+    (MODEL, "🚘 Model"),
+    (YEAR, "📅 Yil"),
+    (POSITION, "🔢 Pozitsiya"),
+    (ENGINE, "⚙️ Dvigatel"),
+    (TRANSMISSION, "⚙️ Uzatish qutisi"),
+    (MILEAGE, "🛣 Yurgan masofa"),
+    (FUEL, "⛽ Yoqilg‘i"),
+    (COLOR, "🎨 Rang"),
+    (BODY, "🚗 Kuzov"),
+    (DRIVE, "⚙️ Uzatma"),
+    (PAINT, "🎨 Kraska"),
+    (CURRENCY, "💱 Valyuta"),
+    (PRICE, "💰 Narx"),
+    (EXTRA, "✏️ Qo‘shimcha ma’lumot"),
+    (LOCATION, "📍 Manzil"),
+    (PHONE, "📞 Telefon"),
+    (PHOTOS, "📸 Rasmlar"),
 ]
 
-def edit_keyboard():
+
+def user_edit_keyboard():
     rows = []
     for i in range(0, len(EDIT_FIELDS), 2):
         rows.append([
             InlineKeyboardButton(
                 EDIT_FIELDS[j][1],
-                callback_data=f"edit:{EDIT_FIELDS[j][0]}"
+                callback_data=f"useredit:{EDIT_FIELDS[j][0]}",
             )
-            for j in range(i, min(i+2, len(EDIT_FIELDS)))
+            for j in range(i, min(i + 2, len(EDIT_FIELDS)))
         ])
+
     rows.append([
         InlineKeyboardButton(
-            "⬅️ Ko‘rishga qaytish",
-            callback_data="preview_back"
+            "⬅️ E’longa qaytish", callback_data="userpreview"
         )
     ])
     return InlineKeyboardMarkup(rows)
 
+
 async def show_preview(message, context):
-    ad = context.user_data["ad"]
+    ad = current_ad(context)
 
     await message.reply_text(
-        "📋 E’loningizni tekshiring:\n\n" +
-        format_ad(ad) +
-        f"\n\n📸 Rasmlar soni: {len(ad.get('photos',[]))}",
+        "📋 E’loningizni tekshiring:\n\n" + format_ad(ad) +
+        f"\n\n📸 Rasmlar soni: {len(ad.get('photos', []))}",
         reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("✏️ Tahrirlash", callback_data="edit_menu")],
-            [InlineKeyboardButton("✅ E’lonni yuborish", callback_data="submit_ad")],
-            [InlineKeyboardButton("❌ Bekor qilish", callback_data="cancel_ad")]
-        ])
+            [InlineKeyboardButton("✏️ Tahrirlash", callback_data="useredit_menu")],
+            [InlineKeyboardButton("✅ E’lonni yuborish", callback_data="user_submit")],
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data="user_cancel")],
+        ]),
     )
 
     await message.reply_text(
-        "Kerak bo‘lsa, pastdagi navigatsiya tugmalaridan foydalaning.",
-        reply_markup=nav_keyboard()
+        "👇 Kerak bo‘lsa, pastdagi navigatsiya tugmalaridan foydalaning.",
+        reply_markup=nav_keyboard(),
     )
 
-async def review_callback(update, context):
+
+async def user_review_callback(update, context):
     q = update.callback_query
     await q.answer()
-    uid = q.from_user.id
 
-    if q.data == "edit_menu":
+    if q.data == "useredit_menu":
         await q.message.reply_text(
             "Qaysi ma’lumotni o‘zgartirmoqchisiz?",
-            reply_markup=edit_keyboard()
+            reply_markup=user_edit_keyboard(),
         )
         return REVIEW
 
-    if q.data == "preview_back":
+    if q.data == "userpreview":
         await show_preview(q.message, context)
         return REVIEW
 
-    if q.data.startswith("edit:"):
+    if q.data.startswith("useredit:"):
         state = int(q.data.split(":")[1])
         context.user_data["step"] = state
         context.user_data["edit_field"] = True
 
         if state == PHOTOS:
-            await q.message.reply_text(
-                f"Hozir {len(context.user_data['ad'].get('photos',[]))} ta rasm bor. "
-                "Yangi rasmlarni yuboring; eski rasmlar o‘rniga yangilari ishlatiladi. "
-                "Tugagach ‘Rasmlar tayyor’ni bosing.",
-                reply_markup=ReplyKeyboardMarkup([
-                    ["✅ Rasmlar tayyor"],
-                    [BACK_TEXT, RESTART_TEXT],
-                    [BOT_RESTART_TEXT]
-                ], resize_keyboard=True)
-            )
             context.user_data["ad"]["photos"] = []
+            await q.message.reply_text(
+                "📸 Rasmlarni qaytadan yuboring (1–10 ta). "
+                "Eski rasmlar almashtiriladi. Tugagach ‘Rasmlar tayyor’ni bosing.",
+                reply_markup=photo_keyboard(),
+            )
             return PHOTOS
 
         await ask_step(q.message, context, state)
         return state
 
-    if q.data == "cancel_ad":
+    if q.data == "user_cancel":
         context.user_data.clear()
         await q.message.reply_text(
-            "❌ E’lon bekor qilindi.",
-            reply_markup=main_menu()
+            "❌ E’lon bekor qilindi.", reply_markup=main_menu()
         )
         return ConversationHandler.END
 
-    if q.data == "submit_ad":
-        ad = context.user_data.get("ad", {})
+    if q.data == "user_submit":
+        ad = current_ad(context)
 
         if not ad.get("photos"):
-            await q.message.reply_text("Kamida bitta rasm bo‘lishi kerak.")
+            await q.message.reply_text("Avval kamida bitta rasm yuboring.")
             return REVIEW
 
-        ad_id = save_ad(uid, ad, "waiting_admin")
-        kb = InlineKeyboardMarkup([[
-            InlineKeyboardButton("✅ Tasdiqlash", callback_data=f"adminapprove:{ad_id}"),
-            InlineKeyboardButton("❌ Rad etish", callback_data=f"adminreject:{ad_id}")
-        ]])
+        try:
+            ad_id = save_ad(q.from_user.id, ad, status="waiting_admin")
+        except Exception:
+            log.exception("E’lon bazaga saqlanmadi")
+            await q.message.reply_text(
+                "❌ E’lonni saqlashda xato yuz berdi. Qayta urinib ko‘ring."
+            )
+            return REVIEW
 
         try:
-            photos = ad["photos"]
-            ad_caption = format_ad(ad)
-
-            if len(photos) == 1:
-                await context.bot.send_photo(
-                    ADMIN_ID, photos[0], caption=ad_caption[:1024]
-                )
-                if len(ad_caption) > 1024:
-                    await context.bot.send_message(ADMIN_ID, ad_caption[1024:])
-            else:
-                media = [
-                    InputMediaPhoto(
-                        fid, caption=ad_caption[:1024] if i == 0 else None
-                    )
-                    for i, fid in enumerate(photos)
-                ]
-                await context.bot.send_media_group(ADMIN_ID, media)
-                if len(ad_caption) > 1024:
-                    await context.bot.send_message(ADMIN_ID, ad_caption[1024:])
-
-            await context.bot.send_message(
-                ADMIN_ID,
-                f"🆕 E’lon #{ad_id}\nYuboruvchi ID: {uid}\nAdmin qarori:",
-                reply_markup=kb
-            )
-
+            await send_admin_ad(context, ad_id)
             await q.message.reply_text(
                 "✅ E’lon admin ko‘rigiga yuborildi. Tasdiqlansa kanalga joylanadi.",
-                reply_markup=main_menu()
+                reply_markup=main_menu(),
             )
-
-        except TelegramError as e:
-            log.exception("Adminga yuborilmadi: %s", e)
-            with db() as con:
-                con.execute(
-                    "UPDATE ads SET status='failed_send' WHERE id=?", (ad_id,)
-                )
+        except TelegramError as exc:
+            log.exception("Adminga yuborish xatosi: %s", exc)
+            set_ad_status(ad_id, "waiting_admin", "failed_send")
             await q.message.reply_text(
                 "❌ E’lonni adminga yuborib bo‘lmadi. Keyinroq urinib ko‘ring.",
-                reply_markup=main_menu()
+                reply_markup=main_menu(),
             )
 
         context.user_data.clear()
@@ -742,7 +864,61 @@ async def review_callback(update, context):
 
     return REVIEW
 
-async def admin_decision(update, context):
+
+# ------------------------- ADMIN REVIEW / EDIT -------------------------
+def admin_keyboard(ad_id: int):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✏️ E’lonni tahrirlash", callback_data=f"admin_edit:{ad_id}")],
+        [InlineKeyboardButton("✅ Tasdiqlash va kanalga joylash", callback_data=f"admin_approve:{ad_id}")],
+        [InlineKeyboardButton("❌ E’lonni rad etish", callback_data=f"admin_reject:{ad_id}")],
+    ])
+
+
+async def send_admin_ad(context, ad_id: int):
+    ad, photos = get_ad(ad_id)
+
+    if not ad:
+        raise ValueError("E’lon topilmadi")
+
+    text = (
+        f"🆕 Yangi e’lon #{ad_id}\n"
+        f"Yuboruvchi ID: {ad['user_id']}\n\n"
+        f"{format_ad(dict(ad))}"
+    )
+
+    if len(photos) == 1:
+        await context.bot.send_photo(ADMIN_ID, photos[0])
+    else:
+        media = [InputMediaPhoto(fid) for fid in photos[:MAX_PHOTOS]]
+        await context.bot.send_media_group(ADMIN_ID, media)
+
+    await context.bot.send_message(
+        ADMIN_ID, text, reply_markup=admin_keyboard(ad_id)
+    )
+
+
+def admin_edit_keyboard(ad_id: int):
+    rows = []
+
+    for i in range(0, len(EDIT_FIELDS), 2):
+        rows.append([
+            InlineKeyboardButton(
+                EDIT_FIELDS[j][1],
+                callback_data=f"aeditfield:{ad_id}:{EDIT_FIELDS[j][0]}",
+            )
+            for j in range(i, min(i + 2, len(EDIT_FIELDS)))
+        ])
+
+    rows.append([
+        InlineKeyboardButton(
+            "⬅️ Admin menyusiga qaytish",
+            callback_data=f"admin_back:{ad_id}",
+        )
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
+async def admin_callback(update, context):
     q = update.callback_query
 
     if q.from_user.id != ADMIN_ID:
@@ -750,193 +926,523 @@ async def admin_decision(update, context):
         return
 
     await q.answer()
-    action, aid = q.data.split(":")
-    aid = int(aid)
-    ad, photos = get_ad(aid)
+    action, *parts = q.data.split(":")
+    ad_id = int(parts[0])
+    ad, photos = get_ad(ad_id)
 
-    if not ad or ad["status"] != "waiting_admin":
-        await q.message.reply_text("Bu e’lon topilmadi yoki oldin ko‘rib chiqilgan.")
+    if not ad:
+        await q.message.reply_text("❌ E’lon topilmadi.")
         return
 
-    if action == "adminreject":
-        with db() as con:
-            con.execute("UPDATE ads SET status='rejected' WHERE id=?", (aid,))
-
-        await q.message.reply_text(f"❌ E’lon #{aid} rad etildi.")
-
-        try:
-            await context.bot.send_message(
-                ad["user_id"],
-                f"❌ E’loningiz (#{aid}) admin tomonidan rad etildi."
+    if action == "admin_edit":
+        if ad["status"] != "waiting_admin":
+            await q.message.reply_text(
+                "Bu e’lon endi tahrirlash uchun ochiq emas."
             )
-        except TelegramError:
-            pass
-        return
+            return
 
-    try:
-        caption = format_ad(dict(ad))
-
-        if len(photos) == 1:
-            sent = await context.bot.send_photo(
-                POST_CHANNEL, photos[0], caption=caption[:1024]
-            )
-            msgid = sent.message_id
-            if len(caption) > 1024:
-                await context.bot.send_message(POST_CHANNEL, caption[1024:])
-        else:
-            media = [
-                InputMediaPhoto(
-                    fid, caption=caption[:1024] if i == 0 else None
-                )
-                for i, fid in enumerate(photos)
-            ]
-            sent = await context.bot.send_media_group(POST_CHANNEL, media)
-            msgid = sent[0].message_id
-            if len(caption) > 1024:
-                await context.bot.send_message(POST_CHANNEL, caption[1024:])
-
-        with db() as con:
-            con.execute(
-                "UPDATE ads SET status='posted',channel_message_id=? WHERE id=?",
-                (msgid, aid)
-            )
-
-        await q.message.reply_text(f"✅ E’lon #{aid} kanalga joylandi.")
-
-        try:
-            await context.bot.send_message(
-                ad["user_id"],
-                f"🎉 E’loningiz tasdiqlandi va kanalga joylandi!\n{MAIN_CHANNEL_URL}"
-            )
-        except TelegramError:
-            pass
-
-    except TelegramError as e:
-        log.exception("Kanalga joylash xatosi: %s", e)
         await q.message.reply_text(
-            "❌ Kanalga joylash amalga oshmadi. Bot kanalda admin ekanini tekshiring."
+            f"✏️ E’lon #{ad_id} — o‘zgartirmoqchi bo‘lgan bo‘limni tanlang.\n"
+            "Har bir o‘zgarish darhol bazaga saqlanadi.",
+            reply_markup=admin_edit_keyboard(ad_id),
+        )
+        return
+
+    if action == "admin_back":
+        await q.message.reply_text(
+            f"E’lon #{ad_id} bo‘yicha admin amallari:",
+            reply_markup=admin_keyboard(ad_id),
+        )
+        return
+
+    if action == "aeditfield":
+        state = int(parts[1])
+
+        if ad["status"] != "waiting_admin":
+            await q.message.reply_text("Bu e’lon tahrirlash uchun ochiq emas.")
+            return
+
+        context.user_data["admin_edit"] = {
+            "ad_id": ad_id, "state": state, "photos": []
+        }
+
+        if state == PHOTOS:
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton(
+                    "➕ Rasmlarga qo‘shish",
+                    callback_data=f"aphoto_mode:{ad_id}:add",
+                )],
+                [InlineKeyboardButton(
+                    "🔄 Rasmlarni almashtirish",
+                    callback_data=f"aphoto_mode:{ad_id}:replace",
+                )],
+                [InlineKeyboardButton(
+                    "⬅️ Orqaga", callback_data=f"admin_edit:{ad_id}"
+                )],
+            ])
+            await q.message.reply_text(
+                "📸 Rasmlar bilan nima qilamiz?", reply_markup=kb
+            )
+            return
+
+        if state in OPTIONS:
+            await q.message.reply_text(
+                PROMPTS[state], reply_markup=choice_keyboard(state)
+            )
+            context.user_data["admin_edit"]["choice_state"] = state
+            return
+
+        await q.message.reply_text(
+            f"✏️ {dict(EDIT_FIELDS).get(state, 'Maydon')} uchun yangi qiymatni yuboring.\n"
+            "Bekor qilish uchun /cancel yuboring."
+        )
+        return
+
+    if action == "aphoto_mode":
+        mode = parts[1]
+        context.user_data["admin_edit"] = {
+            "ad_id": ad_id,
+            "state": PHOTOS,
+            "photos": [],
+            "photo_mode": mode,
+        }
+        await q.message.reply_text(
+            "📸 Endi rasmlarni yuboring. 10 tagacha. Tugatish uchun /done yuboring.\n"
+            "Rasmlar /done bosilganda bazaga saqlanadi."
+        )
+        return
+
+    if action in ("admin_approve", "admin_reject"):
+        if ad["status"] != "waiting_admin":
+            await q.message.reply_text(
+                f"⚠️ Bu e’lon hozir '{ad['status']}' holatida. "
+                "Qayta qaror qabul qilib bo‘lmaydi."
+            )
+            return
+
+        if action == "admin_reject":
+            if not set_ad_status(ad_id, "waiting_admin", "rejected"):
+                await q.message.reply_text(
+                    "Bu e’lon bo‘yicha qaror allaqachon qabul qilingan."
+                )
+                return
+
+            await q.message.reply_text(f"❌ E’lon #{ad_id} rad etildi.")
+
+            try:
+                await context.bot.send_message(
+                    ad["user_id"],
+                    f"❌ E’loningiz (#{ad_id}) admin tomonidan rad etildi.",
+                )
+            except TelegramError:
+                pass
+            return
+
+        if not set_ad_status(ad_id, "waiting_admin", "publishing"):
+            await q.message.reply_text(
+                "E’lon boshqa jarayonda yoki oldin ko‘rib chiqilgan."
+            )
+            return
+
+        ad, photos = get_ad(ad_id)
+
+        try:
+            caption = format_ad(dict(ad))
+
+            if not photos:
+                raise ValueError("E’londa rasm yo‘q")
+
+            if len(photos) == 1:
+                sent = await context.bot.send_photo(
+                    POST_CHANNEL, photos[0], caption=caption[:1024]
+                )
+                message_id = sent.message_id
+
+                if len(caption) > 1024:
+                    await context.bot.send_message(
+                        POST_CHANNEL, caption[1024:]
+                    )
+            else:
+                media = [
+                    InputMediaPhoto(
+                        fid, caption=caption[:1024] if i == 0 else None
+                    )
+                    for i, fid in enumerate(photos[:MAX_PHOTOS])
+                ]
+                sent_media = await context.bot.send_media_group(
+                    POST_CHANNEL, media
+                )
+                message_id = sent_media[0].message_id
+
+                if len(caption) > 1024:
+                    await context.bot.send_message(
+                        POST_CHANNEL, caption[1024:]
+                    )
+
+            with db() as con:
+                con.execute(
+                    "UPDATE ads SET status='posted', channel_message_id=? WHERE id=?",
+                    (message_id, ad_id),
+                )
+
+            await q.message.reply_text(
+                f"✅ E’lon #{ad_id} kanalga joylandi."
+            )
+
+            try:
+                await context.bot.send_message(
+                    ad["user_id"],
+                    f"🎉 E’loningiz tasdiqlandi va kanalga joylandi!\n{MAIN_CHANNEL_URL}",
+                )
+            except TelegramError:
+                pass
+
+        except Exception as exc:
+            log.exception("Kanalga joylash xatosi: %s", exc)
+            set_ad_status(ad_id, "publishing", "waiting_admin")
+            await q.message.reply_text(
+                "❌ Kanalga joylash amalga oshmadi. Bot kanalda admin ekanini va rasm borligini tekshiring."
+            )
+
+
+# ------------------------- ADMIN EDIT INPUTS -------------------------
+async def admin_edit_choice(update, context):
+    q = update.callback_query
+
+    if q.from_user.id != ADMIN_ID:
+        await q.answer("Faqat admin uchun.", show_alert=True)
+        return
+
+    await q.answer()
+    parts = q.data.split(":")
+    state = int(parts[1])
+    data = context.user_data.get("admin_edit")
+
+    if not data or data.get("state") != state:
+        await q.message.reply_text(
+            "Tahrirlash sessiyasi topilmadi. E’lon menyusidan qayta boshlang."
+        )
+        return
+
+    if parts[0] == "custom":
+        data.pop("choice_state", None)
+        await q.message.reply_text(
+            "✏️ Yangi qiymatni yozib yuboring. Bekor qilish uchun /cancel yuboring."
+        )
+        return
+
+    value = OPTIONS[state][int(parts[2])]
+
+    if state == CURRENCY:
+        value = "so‘m" if "So‘m" in value else "dollar"
+
+    update_ad_field(data["ad_id"], KEYS[state], value)
+    ad_id = data["ad_id"]
+    context.user_data.pop("admin_edit", None)
+
+    await q.message.reply_text(
+        f"✅ {dict(EDIT_FIELDS)[state]} yangilandi va saqlandi.",
+        reply_markup=admin_keyboard(ad_id),
+    )
+
+
+async def admin_edit_text(update, context):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    data = context.user_data.get("admin_edit")
+
+    if not data or data.get("state") == PHOTOS or data.get("choice_state"):
+        return
+
+    text = (update.message.text or "").strip()
+
+    if text == "/cancel":
+        ad_id = data["ad_id"]
+        context.user_data.pop("admin_edit", None)
+        await update.message.reply_text(
+            "Tahrirlash bekor qilindi. Saqlangan oldingi o‘zgarishlar saqlanib qoldi.",
+            reply_markup=admin_keyboard(ad_id),
+        )
+        return
+
+    state = data["state"]
+
+    if state == YEAR and (
+        not text.isdigit() or not 1990 <= int(text) <= 2027
+    ):
+        await update.message.reply_text(
+            "Yil 1990–2027 oralig‘ida bo‘lishi kerak. Qayta yuboring."
+        )
+        return
+
+    if state == PHONE and len(re.sub(r"\D", "", text)) < 9:
+        await update.message.reply_text(
+            "Telefon raqami to‘liq emas. Qayta yuboring."
+        )
+        return
+
+    if state == EXTRA and text.lower() in ("yo‘q", "yoq", "yo'q", "-"):
+        text = ""
+
+    ad_id = data["ad_id"]
+    update_ad_field(ad_id, KEYS[state], text)
+    context.user_data.pop("admin_edit", None)
+
+    await update.message.reply_text(
+        "✅ O‘zgarish bazaga saqlandi.",
+        reply_markup=admin_keyboard(ad_id),
+    )
+
+
+async def admin_edit_photo_message(update, context):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    data = context.user_data.get("admin_edit")
+
+    if not data or data.get("state") != PHOTOS:
+        return
+
+    if update.message.text and update.message.text.strip() == "/done":
+        ad_id = data["ad_id"]
+        new_photos = data.get("photos", [])
+
+        if not new_photos:
+            await update.message.reply_text(
+                "Hech qanday yangi rasm kelmadi. Rasmlarni yuboring yoki /cancel yuboring."
+            )
+            return
+
+        ad, old_photos = get_ad(ad_id)
+
+        if data.get("photo_mode") == "add":
+            merged = old_photos + [p for p in new_photos if p not in old_photos]
+        else:
+            merged = new_photos
+
+        if len(merged) > MAX_PHOTOS:
+            await update.message.reply_text(
+                f"Jami rasmlar {MAX_PHOTOS} tadan oshmasligi kerak. "
+                f"Hozir {len(merged)} ta bo‘ldi. /cancel qiling va qayta boshlang."
+            )
+            return
+
+        replace_ad_photos(ad_id, merged)
+        context.user_data.pop("admin_edit", None)
+
+        await update.message.reply_text(
+            f"✅ Rasmlar saqlandi. Jami: {len(merged)} ta.",
+            reply_markup=admin_keyboard(ad_id),
+        )
+        return
+
+    if update.message.text and update.message.text.strip() == "/cancel":
+        ad_id = data["ad_id"]
+        context.user_data.pop("admin_edit", None)
+
+        await update.message.reply_text(
+            "Rasm tahriri bekor qilindi. Eski rasmlar saqlanib qoldi.",
+            reply_markup=admin_keyboard(ad_id),
+        )
+        return
+
+    if update.message.photo:
+        photos = data.setdefault("photos", [])
+        fid = update.message.photo[-1].file_id
+
+        if fid not in photos and len(photos) < MAX_PHOTOS:
+            photos.append(fid)
+
+        await update.message.reply_text(
+            f"📸 Qabul qilindi: {len(photos)}/{MAX_PHOTOS}. "
+            "Davom eting yoki /done yuboring."
         )
 
-# ===================== MENYU / QOLGAN HANDLERLAR =====================
-async def cancel(update, context):
-    context.user_data.clear()
-    await update.effective_message.reply_text(
-        "Jarayon bekor qilindi.", reply_markup=main_menu()
-    )
-    return ConversationHandler.END
 
+# ------------------------- USER MENU -------------------------
 async def menu_handler(update, context):
     if not update.message or not update.message.text:
         return ConversationHandler.END
 
-    t = update.message.text.strip()
+    text = update.message.text.strip()
     uid = update.effective_user.id
     ensure_user(uid)
 
-    if t == MENU_AD:
+    if text == MENU_AD:
         return await begin_ad(update, context)
 
-    if t == MENU_RULES:
-        await update.message.reply_text(WELCOME_TEXT, reply_markup=main_menu())
+    if text == MENU_RULES:
+        await update.message.reply_text(
+            WELCOME_TEXT, reply_markup=main_menu()
+        )
         return ConversationHandler.END
 
-    if t == MENU_MY:
+    if text == MENU_MY:
         with db() as con:
             rows = con.execute(
                 "SELECT id,model,status,created_at FROM ads "
                 "WHERE user_id=? ORDER BY id DESC LIMIT 10",
-                (uid,)
+                (uid,),
             ).fetchall()
 
         if not rows:
             msg = "Hozircha e’lonlaringiz yo‘q."
         else:
+            status_names = {
+                "waiting_admin": "Admin ko‘rigida",
+                "posted": "Kanalga joylangan",
+                "rejected": "Rad etilgan",
+                "failed_send": "Yuborishda xato",
+                "cancelled": "Bekor qilingan",
+            }
             msg = "📋 Mening e’lonlarim:\n" + "\n".join(
-                f"#{r['id']} — {r['model']} — {r['status']}"
+                f"#{r['id']} — {r['model']} — "
+                f"{status_names.get(r['status'], r['status'])}"
                 for r in rows
             )
 
         await update.message.reply_text(msg, reply_markup=main_menu())
         return ConversationHandler.END
 
-    if t == MENU_ADMIN:
+    if text == MENU_ADMIN:
         await update.message.reply_text(
             f"👨‍💻 Administrator bilan bog‘lanish: {ADMIN_USERNAME}",
-            reply_markup=main_menu()
+            reply_markup=main_menu(),
         )
         return ConversationHandler.END
 
     await update.message.reply_text(
-        "Kerakli bo‘limni menyudan tanlang.",
-        reply_markup=main_menu()
+        "👇 Pastdagi menyudan kerakli bo‘limni tanlang.",
+        reply_markup=main_menu(),
     )
     return ConversationHandler.END
 
-# Eski botdagi muhokama guruhida kanalga obuna bo‘lmaganlarni cheklash funksiyasi saqlangan.
-def target_group(chat):
+
+# ------------------------- OPTIONAL GROUP SUBSCRIPTION GATE -------------------------
+def is_target_group(chat):
     if not chat:
         return False
 
-    c = str(GROUP_ID).strip()
+    configured = str(GROUP_ID).strip()
+
+    if configured.lstrip("-").isdigit():
+        return chat.id == int(configured)
+
     return (
-        chat.id == int(c)
-        if c.lstrip('-').isdigit()
-        else (chat.username or '').lower() == c.lstrip('@').lower()
+        (getattr(chat, "username", None) or "").lower()
+        == configured.lstrip("@").lower()
     )
 
-async def group_gate(update, context):
-    msg = update.effective_message
+
+def is_target_channel(chat):
+    if not chat:
+        return False
+
+    configured = str(MAIN_CHANNEL).strip()
+
+    if configured.lstrip("-").isdigit():
+        return chat.id == int(configured)
+
+    return (
+        (getattr(chat, "username", None) or "").lower()
+        == configured.lstrip("@").lower()
+    )
+
+
+async def track_group_member(update, context):
+    cm = update.chat_member
+
+    if not cm or not is_target_group(cm.chat) or not cm.invite_link:
+        return
+
+    old_status = cm.old_chat_member.status
+    new_status = cm.new_chat_member.status
+
+    joined = (
+        old_status in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED)
+        and new_status in (
+            ChatMemberStatus.MEMBER,
+            ChatMemberStatus.ADMINISTRATOR,
+            ChatMemberStatus.OWNER,
+        )
+    )
+
+    if not joined:
+        return
+
+    link = cm.invite_link.invite_link
+
+    with db() as con:
+        inviter = con.execute(
+            "SELECT user_id FROM users WHERE invite_link=?", (link,)
+        ).fetchone()
+
+    if inviter:
+        add_join(inviter["user_id"], cm.new_chat_member.user.id)
+
+
+async def group_message_gate(update, context):
+    message = update.effective_message
     user = update.effective_user
     chat = update.effective_chat
 
     if (
-        not msg or not user or user.is_bot or not chat
-        or chat.type not in ("group","supergroup") or not target_group(chat)
+        not message or not user or user.is_bot or not chat
+        or chat.type not in ("group", "supergroup")
     ):
+        return
+
+    if not is_target_group(chat):
         return
 
     if await is_subscribed(context.bot, user.id):
         return
 
     try:
-        await msg.delete()
+        await message.delete()
     except TelegramError:
         pass
 
     try:
         await context.bot.restrict_chat_member(
-            chat.id, user.id, ChatPermissions(can_send_messages=False)
+            chat.id, user.id,
+            ChatPermissions(can_send_messages=False),
         )
         await context.bot.send_message(
             chat.id,
             f"📢 {user.mention_html()} guruhda yozish uchun avval "
             f"<a href='{MAIN_CHANNEL_URL}'>kanalga obuna bo‘ling</a>.",
             parse_mode="HTML",
-            disable_web_page_preview=True
+            disable_web_page_preview=True,
         )
-    except TelegramError as e:
-        log.warning("Guruh cheklovi bajarilmadi: %s", e)
+    except TelegramError as exc:
+        log.warning("Guruh a’zosi cheklanmadi: %s", exc)
+
 
 async def channel_member_update(update, context):
     cm = update.chat_member
+
     if not cm:
         return
 
     configured = str(MAIN_CHANNEL).strip()
-    is_channel = (
+    matches = (
         cm.chat.id == int(configured)
-        if configured.lstrip('-').isdigit()
-        else (cm.chat.username or '').lower() == configured.lstrip('@').lower()
+        if configured.lstrip("-").isdigit()
+        else (cm.chat.username or "").lower()
+        == configured.lstrip("@").lower()
     )
 
-    if not is_channel:
+    if not matches:
         return
 
-    new = cm.new_chat_member.status
-    if new in (
+    new_status = cm.new_chat_member.status
+
+    if new_status in (
         ChatMemberStatus.MEMBER,
         ChatMemberStatus.ADMINISTRATOR,
-        ChatMemberStatus.OWNER
+        ChatMemberStatus.OWNER,
     ):
         try:
             await context.bot.restrict_chat_member(
@@ -952,96 +1458,177 @@ async def channel_member_update(update, context):
                     can_send_voice_notes=True,
                     can_send_polls=True,
                     can_send_other_messages=True,
-                    can_add_web_page_previews=True
-                )
+                    can_add_web_page_previews=True,
+                ),
             )
-        except TelegramError as e:
-            log.warning("Guruh cheklovi yechilmadi: %s", e)
+        except TelegramError as exc:
+            log.warning("Guruhdagi cheklov yechilmadi: %s", exc)
 
+
+# ------------------------- ERROR / MAIN -------------------------
 async def error_handler(update, context):
-    log.exception("Bot xatosi", exc_info=context.error)
+    log.exception(
+        "Botda ishlov berilmagan xato", exc_info=context.error
+    )
 
-# ===================== ISHGA TUSHIRISH =====================
+
 def main():
     if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN environment variable kiritilmagan.")
+        raise RuntimeError(
+            "BOT_TOKEN environment variable kiritilmagan."
+        )
 
     init_db()
     app = Application.builder().token(BOT_TOKEN).build()
-    nav = nav_or_menu_filter()
+
+    nav_filter = filters.Regex(
+        r"^(⬅️ Orqaga qaytish|🔄 Boshidan boshlash|"
+        r"♻️ Botni qayta ishga tushirish|🚘 E’lon berish|"
+        r"📋 Mening e’lonlarim|📜 E’lon berish shartlari|"
+        r"👨‍💻 Administrator bilan bog‘lanish)$"
+    )
 
     states = {}
 
-    for st in ORDER:
-        if st == PHOTOS:
-            states[st] = [
-                MessageHandler(nav, nav_or_menu),
-                MessageHandler(filters.PHOTO, get_photos),
-                MessageHandler(filters.TEXT & ~filters.COMMAND, get_photos)
+    for state in ORDER:
+        if state == PHOTOS:
+            states[state] = [
+                MessageHandler(nav_filter, nav_or_menu),
+                MessageHandler(filters.PHOTO, photo_answer),
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND, photo_answer
+                ),
             ]
-        elif st in OPTIONS:
-            states[st] = [
-                MessageHandler(nav, nav_or_menu),
-                CallbackQueryHandler(choice_callback, pattern=r"^(pick|custom):")
+
+        elif state in OPTIONS:
+            states[state] = [
+                MessageHandler(nav_filter, nav_or_menu),
+                CallbackQueryHandler(
+                    choice_callback, pattern=r"^(pick|custom):"
+                ),
             ]
+
         else:
-            states[st] = [
-                MessageHandler(nav, nav_or_menu),
-                MessageHandler(filters.TEXT & ~filters.COMMAND, get_text)
+            states[state] = [
+                MessageHandler(nav_filter, nav_or_menu),
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND, text_answer
+                ),
             ]
 
     states[REVIEW] = [
-        MessageHandler(nav, nav_or_menu),
+        MessageHandler(nav_filter, nav_or_menu),
         CallbackQueryHandler(
-            review_callback,
-            pattern=r"^(edit_menu|preview_back|edit:|submit_ad$|cancel_ad$)"
-        )
+            user_review_callback,
+            pattern=r"^(useredit_menu|userpreview|useredit:|user_submit$|user_cancel$)",
+        ),
     ]
 
     conv = ConversationHandler(
         entry_points=[
-            MessageHandler(filters.Regex(r"^🚘 E’lon berish$"), begin_ad)
+            MessageHandler(
+                filters.Regex(r"^🚘 E’lon berish$"), begin_ad
+            )
         ],
         states=states,
-        fallbacks=[
-            CommandHandler("start", start),
-            CommandHandler("cancel", cancel)
-        ],
+        fallbacks=[CommandHandler("start", start)],
         allow_reentry=True,
-        per_message=False
+        per_chat=True,
+        per_user=True,
+        per_message=False,
     )
 
     app.add_handler(conv)
     app.add_handler(CommandHandler("start", start))
+
     app.add_handler(
         CallbackQueryHandler(
-            access_callback, pattern=r"^(accept_terms|check_access)$"
+            access_callback,
+            pattern=r"^(terms_accept|access_check)$",
         )
-    )
-    app.add_handler(
-        CallbackQueryHandler(
-            admin_decision, pattern=r"^admin(approve|reject):\d+$"
-        )
-    )
-    app.add_handler(
-        ChatMemberHandler(channel_member_update, ChatMemberHandler.CHAT_MEMBER),
-        group=1
-    )
-    app.add_handler(
-        MessageHandler(filters.ChatType.GROUPS & ~filters.COMMAND, group_gate),
-        group=0
     )
 
-    menu_filter = filters.Regex(
-        r"^(🚘 E’lon berish|📋 Mening e’lonlarim|📜 E’lon berish shartlari|👨‍💻 Administrator bilan bog‘lanish)$"
+    app.add_handler(
+        CallbackQueryHandler(
+            admin_callback,
+            pattern=r"^(admin_edit|admin_back|aeditfield|aphoto_mode|admin_approve|admin_reject):",
+        )
     )
-    app.add_handler(MessageHandler(menu_filter, menu_handler))
+
+    app.add_handler(
+        CallbackQueryHandler(
+            admin_edit_choice,
+            pattern=r"^(pick|custom):",
+        ),
+        group=1,
+    )
+
+    app.add_handler(
+        MessageHandler(
+            filters.User(user_id=ADMIN_ID) & filters.PHOTO,
+            admin_edit_photo_message,
+        ),
+        group=1,
+    )
+
+    app.add_handler(
+        MessageHandler(
+            filters.User(user_id=ADMIN_ID)
+            & filters.TEXT & ~filters.COMMAND,
+            admin_edit_text,
+        ),
+        group=1,
+    )
+
+    app.add_handler(
+        MessageHandler(
+            filters.User(user_id=ADMIN_ID)
+            & filters.TEXT & filters.COMMAND,
+            admin_edit_photo_message,
+        ),
+        group=1,
+    )
+
+    app.add_handler(
+        ChatMemberHandler(
+            track_group_member, ChatMemberHandler.CHAT_MEMBER
+        ),
+        group=1,
+    )
+
+    app.add_handler(
+        ChatMemberHandler(
+            channel_member_update, ChatMemberHandler.CHAT_MEMBER
+        ),
+        group=2,
+    )
+
+    app.add_handler(
+        MessageHandler(
+            filters.ChatType.GROUPS & ~filters.COMMAND,
+            group_message_gate,
+        ),
+        group=3,
+    )
+
+    app.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            menu_handler,
+        ),
+        group=4,
+    )
+
     app.add_error_handler(error_handler)
 
     log.info("Denov Avto Savdo bot ishga tushmoqda.")
+
     app.run_polling(
-        allowed_updates=["message","callback_query","chat_member","my_chat_member"]
+        allowed_updates=[
+            "message", "callback_query", "chat_member", "my_chat_member"
+        ]
     )
+
 
 if __name__ == "__main__":
     main()
