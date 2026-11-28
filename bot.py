@@ -55,11 +55,11 @@ logging.basicConfig(
 log = logging.getLogger("DenovAvtoSavdo")
 
 # Conversation holatlari
-MODEL, YEAR, POSITION, ENGINE, TRANSMISSION, MILEAGE, FUEL, COLOR, BODY, DRIVE, PAINT, PRICE, CURRENCY, EXTRA, LOCATION, PHONE, PHOTOS, REVIEW = range(18)
+MODEL, YEAR, POSITION, MILEAGE, FUEL, COLOR, PAINT, PRICE, CURRENCY, EXTRA, LOCATION, PHONE, PHOTOS, REVIEW = range(14)
 
-CANCEL_TEXT = "❌ Bekor qilish"
 BACK_TEXT = "⬅️ Orqaga qaytish"
 RESTART_TEXT = "🔄 Boshidan boshlash"
+CANCEL_TEXT = "❌ Bekor qilish"
 MENU_AD = "🚘 E’lon berish"
 MENU_MY = "📋 Mening e’lonlarim"
 MENU_INVITE = "👥 Taklif havolam"
@@ -95,20 +95,14 @@ def init_db():
             CREATE TABLE IF NOT EXISTS ads (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
-                model TEXT, year TEXT, position TEXT, engine TEXT, transmission TEXT,
-                mileage TEXT, fuel TEXT, color TEXT, body TEXT, drive TEXT,
-                paint TEXT, price TEXT,
+                model TEXT, year TEXT, position TEXT, mileage TEXT,
+                fuel TEXT, color TEXT, paint TEXT, price TEXT,
                 currency TEXT, extra TEXT, location TEXT, phone TEXT,
                 photos TEXT, status TEXT DEFAULT 'draft',
                 channel_message_id INTEGER,
                 created_at TEXT
             )
         """)
-        # Eski SQLite bazasini o‘chirmasdan yangi ustunlarni qo‘shish.
-        existing = {row[1] for row in con.execute("PRAGMA table_info(ads)").fetchall()}
-        for column in ("engine", "transmission", "body", "drive"):
-            if column not in existing:
-                con.execute(f"ALTER TABLE ads ADD COLUMN {column} TEXT")
         con.execute("""
             CREATE TABLE IF NOT EXISTS ad_photos (
                 ad_id INTEGER NOT NULL,
@@ -158,17 +152,14 @@ def create_ad_row(user_id, data):
     with db() as con:
         cur = con.execute("""
             INSERT INTO ads(
-                user_id, model, year, position, engine, transmission, mileage,
-                fuel, color, body, drive, paint, price, currency, extra,
-                location, phone, status, created_at
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)
+                user_id, model, year, position, mileage, fuel, color, paint,
+                price, currency, extra, location, phone, status, created_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)
         """, (
             user_id, data["model"], data["year"], data["position"],
-            data.get("engine", "Ko‘rsatilmagan"), data.get("transmission", "Ko‘rsatilmagan"),
-            data["mileage"], data["fuel"], data.get("color", "Ko‘rsatilmagan"),
-            data.get("body", "Ko‘rsatilmagan"), data.get("drive", "Ko‘rsatilmagan"),
-            data["paint"], data["price"], data["currency"], data["extra"],
-            data["location"], data["phone"], datetime.utcnow().isoformat()
+            data["mileage"], data["fuel"], data["color"], data["paint"],
+            data["price"], data["currency"], data["extra"], data["location"],
+            data["phone"], datetime.utcnow().isoformat()
         ))
         ad_id = cur.lastrowid
         for file_id in data["photos"]:
@@ -188,6 +179,17 @@ def get_ad(ad_id):
     return ad, [p["file_id"] for p in photos]
 
 
+def cancel_local_draft(context):
+    ad_id = context.user_data.get("pending_ad_id")
+    if ad_id:
+        with db() as con:
+            con.execute(
+                "UPDATE ads SET status='cancelled' WHERE id=? AND status='pending'",
+                (ad_id,),
+            )
+    context.user_data.pop("pending_ad_id", None)
+
+
 # ================== MENYU VA MATNLAR ==================
 def main_menu():
     return ReplyKeyboardMarkup(
@@ -200,6 +202,94 @@ def main_menu():
         resize_keyboard=True,
         is_persistent=True,
     )
+
+
+def form_keyboard():
+    """Anketa davomida doim ko‘rinib turadigan boshqaruv tugmalari."""
+    return ReplyKeyboardMarkup(
+        [[KeyboardButton(BACK_TEXT), KeyboardButton(RESTART_TEXT)]],
+        resize_keyboard=True,
+        is_persistent=True,
+        input_field_placeholder="Javobingizni yozing...",
+    )
+
+
+STEP_ORDER = [MODEL, YEAR, POSITION, MILEAGE, FUEL, COLOR, PAINT, PRICE,
+              CURRENCY, EXTRA, LOCATION, PHONE, PHOTOS, REVIEW]
+STEP_NAMES = {
+    MODEL: "avtomobil markasi va modeli",
+    YEAR: "ishlab chiqarilgan yili",
+    POSITION: "pozitsiyasi yoki turi",
+    MILEAGE: "yurgan masofasi",
+    FUEL: "yoqilg‘i turi",
+    COLOR: "rangi",
+    PAINT: "kraska holati",
+    PRICE: "narxi",
+    CURRENCY: "valyutasi",
+    EXTRA: "qo‘shimcha ma’lumot",
+    LOCATION: "manzili",
+    PHONE: "telefon raqami",
+    PHOTOS: "rasmlari",
+    REVIEW: "e’lonni tekshirish",
+}
+
+
+async def ask_step(message, context, state):
+    """Tanlangan anketaga oid savolni qayta ko‘rsatadi."""
+    context.user_data["ad_step"] = state
+    prompts = {
+        MODEL: "🚘 Avtomobil markasi va modelini yozing. Masalan: Chevrolet Cobalt",
+        YEAR: "📅 Ishlab chiqarilgan yilini yozing. Masalan: 2018",
+        POSITION: "🔢 Pozitsiyasi yoki turini yozing. Masalan: 2-pozitsiya",
+        MILEAGE: "🛣 Yurgan masofasi. Masalan: 120 000 km yoki noma’lum",
+        FUEL: "⛽️ Yoqilg‘i turi. Masalan: Benzin / Metan",
+        COLOR: "🎨 Rangi qanday?",
+        PAINT: "🎨 Kraska holati qanday? Masalan: Toza, 2 ta detal bo‘yalgan",
+        PRICE: "💰 Narxini yozing. Masalan: 85 mln",
+        EXTRA: "✏️ Qo‘shimcha ma’lumot yozing yoki “Yo‘q” deb yuboring.",
+        LOCATION: "📍 Manzilni yozing. Masalan: Denov, Surxondaryo",
+        PHONE: "📞 Telefon raqamingizni yozing. Masalan: +998901234567",
+        PHOTOS: "🖼 Avtomobil rasmlarini yuboring. Bir nechta rasm yuborishingiz mumkin. Tugatgach “✅ Rasmlar tayyor” tugmasini bosing.",
+    }
+    if state == CURRENCY:
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton("🇺🇿 So‘m", callback_data="currency_UZS"),
+            InlineKeyboardButton("🇺🇸 Dollar", callback_data="currency_USD"),
+        ]])
+        await message.reply_text("💱 Valyutani tanlang:", reply_markup=keyboard)
+    elif state == PHOTOS:
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton("✅ Rasmlar tayyor", callback_data="photos_done")
+        ]])
+        await message.reply_text(prompts[state], reply_markup=keyboard)
+    elif state == REVIEW:
+        ad = current_ad(context)
+        ad_id = context.user_data.get("pending_ad_id")
+        if not ad_id:
+            await ask_step(message, context, PHOTOS)
+            return PHOTOS
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ Tasdiqlash va adminga yuborish", callback_data=f"userconfirm_{ad_id}")],
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data=f"usercancel_{ad_id}")],
+        ])
+        await message.reply_text("📋 E’loningizni tekshiring:\n\n" + format_ad(ad) + "\n\nTasdiqlaysizmi?", reply_markup=keyboard)
+    else:
+        await message.reply_text(prompts[state], reply_markup=form_keyboard())
+
+
+async def back_step(update, context):
+    current = context.user_data.get("ad_step", MODEL)
+    if current == MODEL:
+        context.user_data.pop("ad", None)
+        context.user_data.pop("ad_step", None)
+        await update.effective_message.reply_text("Asosiy menyuga qaytdingiz.", reply_markup=main_menu())
+        return ConversationHandler.END
+    previous = STEP_ORDER[max(0, STEP_ORDER.index(current) - 1)]
+    if current == REVIEW:
+        cancel_local_draft(context)
+        previous = PHOTOS
+    await ask_step(update.effective_message, context, previous)
+    return previous
 
 
 def rules_text():
@@ -266,8 +356,12 @@ async def show_gate(update, context, greeting=False):
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    context.user_data.clear()
+    cancel_local_draft(context)
+    context.user_data.pop("ad", None)
+    context.user_data.pop("ad_step", None)
+    context.user_data.pop("pending_ad_id", None)
     await show_gate(update, context, greeting=True)
+    return ConversationHandler.END
 
 
 async def check_access_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -351,6 +445,8 @@ async def group_message_gate(update: Update, context: ContextTypes.DEFAULT_TYPE)
     chat = update.effective_chat
 
     if not message or not user or not chat or chat.type not in ("group", "supergroup"):
+        return
+    if str(GROUP_ID).lstrip("-").isdigit() and chat.id != int(GROUP_ID):
         return
     if user.is_bot:
         return
@@ -456,44 +552,19 @@ def current_ad(context):
     return context.user_data.setdefault("ad", {"photos": []})
 
 
-NAV_KEYBOARD = ReplyKeyboardMarkup(
-    [[KeyboardButton(BACK_TEXT), KeyboardButton(RESTART_TEXT)]],
-    resize_keyboard=True, is_persistent=True
-)
+async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    cancel_local_draft(context)
+    context.user_data.pop("ad", None)
+    context.user_data.pop("ad_step", None)
+    context.user_data.pop("pending_ad_id", None)
+    await update.effective_message.reply_text(
+        "❌ E’lon kiritish bekor qilindi.", reply_markup=main_menu()
+    )
+    return ConversationHandler.END
 
-PROMPTS = {
-    MODEL: "🚘 Avtomobil markasi va modelini yozing. Masalan: Chevrolet Matiz",
-    YEAR: "📅 Ishlab chiqarilgan yilini yozing. Masalan: 2011",
-    POSITION: "🔢 Pozitsiyasini yozing. Masalan: 1-pozitsiya yoki Standart",
-    ENGINE: "⚙️ Dvigatel hajmini yozing. Masalan: 0.8 yoki 1.5",
-    TRANSMISSION: "⚙️ Uzatish qutisini yozing. Masalan: Mexanika yoki Avtomat",
-    MILEAGE: "🛣 Yurgan masofasini yozing. Masalan: 161 000 km",
-    FUEL: "⛽️ Yoqilg‘i turini yozing. Masalan: Benzin, Gaz yoki Metan",
-    COLOR: "🎨 Rangini yozing. Bilinmasa: Ko‘rsatilmagan",
-    BODY: "🚗 Kuzov turini yozing. Masalan: Xetchbek, Sedan yoki Universal",
-    DRIVE: "⚙️ Uzatmasini yozing. Masalan: Oldi yoki To‘liq",
-    PAINT: "🎨 Kraska holatini yozing. Masalan: Toza yoki Kraskasi bor",
-    PRICE: "💰 Narxini yozing. Masalan: 18 mln",
-    EXTRA: "✏️ Qo‘shimcha ma’lumot yozing yoki “Yo‘q” deb yuboring.",
-    LOCATION: "📍 Manzilni yozing. Masalan: Surxondaryo, Sariosiyo tumani",
-    PHONE: "📞 Telefon raqamingizni yozing. Masalan: +998900722406",
-    PHOTOS: "🖼 Avtomobil rasmlarini yuboring. Bir nechta rasm yuborishingiz mumkin.\nRasmlar tugagach, “Rasmlar tayyor” deb yozing.",
-}
-
-PREVIOUS = {
-    YEAR: MODEL, POSITION: YEAR, ENGINE: POSITION, TRANSMISSION: ENGINE,
-    MILEAGE: TRANSMISSION, FUEL: MILEAGE, COLOR: FUEL, BODY: COLOR,
-    DRIVE: BODY, PAINT: DRIVE, PRICE: PAINT, CURRENCY: PRICE,
-    EXTRA: CURRENCY, LOCATION: EXTRA, PHONE: LOCATION, PHOTOS: PHONE,
-    REVIEW: PHOTOS,
-}
-
-async def ask_step(message, context, state, extra_text=None):
-    context.user_data["step"] = state
-    text = extra_text or PROMPTS[state]
-    await message.reply_text(text, reply_markup=NAV_KEYBOARD)
 
 async def begin_ad(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    cancel_local_draft(context)
     user_id = update.effective_user.id
     ensure_user(user_id)
     subscribed, _ = await has_access(context.bot, user_id)
@@ -501,166 +572,168 @@ async def begin_ad(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await show_gate(update, context)
         return ConversationHandler.END
     context.user_data["ad"] = {"photos": []}
+    context.user_data.pop("pending_ad_id", None)
+    await update.effective_message.reply_text(
+        "🚘 Yangi e’lonni boshlaymiz! Istalgan vaqtda pastdagi tugmalar orqali orqaga qaytishingiz yoki boshidan boshlashingiz mumkin."
+    )
     await ask_step(update.effective_message, context, MODEL)
     return MODEL
 
-async def restart_ad(update, context):
-    context.user_data["ad"] = {"photos": []}
-    await ask_step(update.effective_message, context, MODEL, "🔄 Yangi e’lon boshlandi.\n\n" + PROMPTS[MODEL])
-    return MODEL
-
-async def back_step(update, context):
-    current = context.user_data.get("step", MODEL)
-    if current == REVIEW and context.user_data.get("pending_ad_id"):
-        with db() as con:
-            con.execute("UPDATE ads SET status='cancelled' WHERE id=? AND status='pending'", (context.user_data["pending_ad_id"],))
-        context.user_data.pop("pending_ad_id", None)
-    previous = PREVIOUS.get(current)
-    if previous is None:
-        await update.effective_message.reply_text("Bu birinchi savol. Boshidan boshlash uchun tugmani bosing.", reply_markup=NAV_KEYBOARD)
-        return MODEL
-    # Orqaga qaytilganda keyingi bosqichlar qiymatlari o‘chiriladi.
-    order = [MODEL, YEAR, POSITION, ENGINE, TRANSMISSION, MILEAGE, FUEL, COLOR, BODY, DRIVE, PAINT, PRICE, CURRENCY, EXTRA, LOCATION, PHONE, PHOTOS]
-    idx = order.index(previous)
-    keys = {MODEL:"model", YEAR:"year", POSITION:"position", ENGINE:"engine", TRANSMISSION:"transmission", MILEAGE:"mileage", FUEL:"fuel", COLOR:"color", BODY:"body", DRIVE:"drive", PAINT:"paint", PRICE:"price", CURRENCY:"currency", EXTRA:"extra", LOCATION:"location", PHONE:"phone", PHOTOS:"photos"}
-    ad = current_ad(context)
-    for state in order[idx+1:]:
-        key = keys.get(state)
-        if key and key != "photos":
-            ad.pop(key, None)
-        elif key == "photos":
-            ad["photos"] = []
-    await ask_step(update.effective_message, context, previous)
-    return previous
-
-async def nav_or_menu(update, context):
-    text = (update.message.text or "").strip()
-    if text == BACK_TEXT:
-        return await back_step(update, context)
-    if text == RESTART_TEXT:
-        return await restart_ad(update, context)
-    return await menu_handler(update, context)
 
 async def get_model(update, context):
     current_ad(context)["model"] = update.message.text.strip()
-    await ask_step(update.message, context, YEAR); return YEAR
+    await ask_step(update.message, context, YEAR)
+    return YEAR
+
 
 async def get_year(update, context):
-    value = update.message.text.strip()
-    if not re.fullmatch(r"\d{4}", value):
-        await update.message.reply_text("Yilni 4 ta raqam bilan yozing. Masalan: 2011", reply_markup=NAV_KEYBOARD); return YEAR
-    current_ad(context)["year"] = value
-    await ask_step(update.message, context, POSITION); return POSITION
+    text = update.message.text.strip()
+    if not re.fullmatch(r"\d{4}", text):
+        await update.message.reply_text("Yilni 4 ta raqam bilan yozing. Masalan: 2018", reply_markup=form_keyboard())
+        return YEAR
+    current_ad(context)["year"] = text
+    await ask_step(update.message, context, POSITION)
+    return POSITION
+
 
 async def get_position(update, context):
     current_ad(context)["position"] = update.message.text.strip()
-    await ask_step(update.message, context, ENGINE); return ENGINE
+    await ask_step(update.message, context, MILEAGE)
+    return MILEAGE
 
-async def get_engine(update, context):
-    current_ad(context)["engine"] = update.message.text.strip()
-    await ask_step(update.message, context, TRANSMISSION); return TRANSMISSION
-
-async def get_transmission(update, context):
-    current_ad(context)["transmission"] = update.message.text.strip()
-    await ask_step(update.message, context, MILEAGE); return MILEAGE
 
 async def get_mileage(update, context):
     current_ad(context)["mileage"] = update.message.text.strip()
-    await ask_step(update.message, context, FUEL); return FUEL
+    await ask_step(update.message, context, FUEL)
+    return FUEL
+
 
 async def get_fuel(update, context):
     current_ad(context)["fuel"] = update.message.text.strip()
-    await ask_step(update.message, context, COLOR); return COLOR
+    await ask_step(update.message, context, COLOR)
+    return COLOR
+
 
 async def get_color(update, context):
     current_ad(context)["color"] = update.message.text.strip()
-    await ask_step(update.message, context, BODY); return BODY
+    await ask_step(update.message, context, PAINT)
+    return PAINT
 
-async def get_body(update, context):
-    current_ad(context)["body"] = update.message.text.strip()
-    await ask_step(update.message, context, DRIVE); return DRIVE
-
-async def get_drive(update, context):
-    current_ad(context)["drive"] = update.message.text.strip()
-    await ask_step(update.message, context, PAINT); return PAINT
 
 async def get_paint(update, context):
     current_ad(context)["paint"] = update.message.text.strip()
-    await ask_step(update.message, context, PRICE); return PRICE
+    await ask_step(update.message, context, PRICE)
+    return PRICE
+
 
 async def get_price(update, context):
     current_ad(context)["price"] = update.message.text.strip()
-    context.user_data["step"] = CURRENCY
-    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🇺🇿 So‘m", callback_data="currency_UZS"), InlineKeyboardButton("🇺🇸 Dollar", callback_data="currency_USD")]])
-    await update.message.reply_text("💱 Valyutani tanlang:", reply_markup=keyboard)
-    await update.message.reply_text("Pastdagi tugmalar orqali orqaga qaytishingiz yoki boshidan boshlashingiz mumkin.", reply_markup=NAV_KEYBOARD)
+    await ask_step(update.message, context, CURRENCY)
     return CURRENCY
 
+
 async def get_currency(update, context):
-    query = update.callback_query; await query.answer()
+    query = update.callback_query
+    await query.answer()
     current_ad(context)["currency"] = "so‘m" if query.data == "currency_UZS" else "dollar"
-    await ask_step(query.message, context, EXTRA); return EXTRA
+    await ask_step(query.message, context, EXTRA)
+    return EXTRA
+
 
 async def get_extra(update, context):
-    value = update.message.text.strip()
-    current_ad(context)["extra"] = "" if value.lower() in ("yo‘q", "yoq", "yo'q", "-") else value
-    await ask_step(update.message, context, LOCATION); return LOCATION
+    text = update.message.text.strip()
+    current_ad(context)["extra"] = "" if text.lower() in ("yo‘q", "yoq", "yo'q", "-") else text
+    await ask_step(update.message, context, LOCATION)
+    return LOCATION
+
 
 async def get_location(update, context):
     current_ad(context)["location"] = update.message.text.strip()
-    await ask_step(update.message, context, PHONE); return PHONE
+    await ask_step(update.message, context, PHONE)
+    return PHONE
+
 
 async def get_phone(update, context):
     phone = update.message.text.strip()
     if len(re.sub(r"\D", "", phone)) < 9:
-        await update.message.reply_text("Telefon raqam to‘liq ko‘rinmayapti. Qayta yozing.", reply_markup=NAV_KEYBOARD); return PHONE
+        await update.message.reply_text("Telefon raqam to‘liq ko‘rinmayapti. Qayta yozing.", reply_markup=form_keyboard())
+        return PHONE
     current_ad(context)["phone"] = phone
-    await ask_step(update.message, context, PHOTOS); return PHOTOS
+    await update.message.reply_text(
+        "Eslatma: davlat raqamini yashirmoqchi bo‘lsangiz, rasmning o‘zida oldindan berkitib yuboring.",
+        reply_markup=form_keyboard(),
+    )
+    await ask_step(update.message, context, PHOTOS)
+    return PHOTOS
+
+
+async def finish_photos(update, context, message):
+    ad = current_ad(context)
+    if not ad.get("photos"):
+        await message.reply_text("Kamida bitta rasm yuboring.", reply_markup=form_keyboard())
+        return PHOTOS
+    ad_id = create_ad_row(update.effective_user.id, ad)
+    context.user_data["pending_ad_id"] = ad_id
+    context.user_data["ad_step"] = REVIEW
+    preview = format_ad(ad)
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Tasdiqlash va adminga yuborish", callback_data=f"userconfirm_{ad_id}")],
+        [InlineKeyboardButton("❌ Bekor qilish", callback_data=f"usercancel_{ad_id}")],
+    ])
+    await message.reply_text(
+        "📋 E’loningizni tekshiring:\n\n" + preview + "\n\nTasdiqlaysizmi?",
+        reply_markup=keyboard,
+    )
+    return REVIEW
+
+
+async def photos_done_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    return await finish_photos(update, context, query.message)
+
 
 async def get_photos(update, context):
     ad = current_ad(context)
     if update.message.photo:
         file_id = update.message.photo[-1].file_id
-        if file_id not in ad["photos"]: ad["photos"].append(file_id)
-        await update.message.reply_text(f"✅ Rasm qabul qilindi ({len(ad['photos'])}). Yana rasm yuboring yoki “Rasmlar tayyor” deb yozing.", reply_markup=NAV_KEYBOARD)
+        if file_id not in ad["photos"]:
+            ad["photos"].append(file_id)
+        await update.message.reply_text(
+            f"✅ Rasm qabul qilindi ({len(ad['photos'])}). Yana rasm yuboring yoki “✅ Rasmlar tayyor” bosing.",
+            reply_markup=form_keyboard(),
+        )
         return PHOTOS
-    if (update.message.text or "").strip().lower() in ("rasmlar tayyor", "✅ rasmlar tayyor"):
-        if not ad["photos"]:
-            await update.message.reply_text("Kamida bitta rasm yuboring.", reply_markup=NAV_KEYBOARD); return PHOTOS
-        ad_id = create_ad_row(update.effective_user.id, ad)
-        context.user_data["pending_ad_id"] = ad_id
-        preview = format_ad(ad)
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("✅ Tasdiqlash va adminga yuborish", callback_data=f"userconfirm_{ad_id}")], [InlineKeyboardButton("❌ Bekor qilish", callback_data=f"usercancel_{ad_id}")]])
-        await update.message.reply_text("📋 E’loningizni tekshiring:\n\n" + preview + "\n\nTasdiqlaysizmi?", reply_markup=keyboard)
-        await update.message.reply_text("Kerak bo‘lsa, pastdagi tugmalar orqali orqaga qayting yoki boshidan boshlang.", reply_markup=NAV_KEYBOARD)
-        context.user_data["step"] = REVIEW
-        return REVIEW
-    await update.message.reply_text("Rasm yuboring yoki “Rasmlar tayyor” deb yozing.", reply_markup=NAV_KEYBOARD)
+    if update.message.text == "✅ Rasmlar tayyor":
+        return await finish_photos(update, context, update.message)
+    await update.message.reply_text("Rasm yuboring yoki “✅ Rasmlar tayyor” tugmasini bosing.", reply_markup=form_keyboard())
     return PHOTOS
 
 
 def format_ad(ad):
-    model = ad.get("model", "Avtomobil")
-    position = ad.get("position", "Ko‘rsatilmagan")
-    currency = ad.get("currency", "so‘m")
     extra = ad.get("extra", "")
-    lines = [
-        f"🚗❤️‍🔥 {model} SOTILADI!",
-        f"📅 Ishlab chiqarilgan yili: {ad.get('year', 'Ko‘rsatilmagan')}-yil ({position})",
-        f"⚙️ Dvigatel hajmi: {ad.get('engine') or 'Ko‘rsatilmagan'}",
-        f"⚙️ Uzatish qutisi: {ad.get('transmission') or 'Ko‘rsatilmagan'}",
-        f"🛣 Yurgan masofasi: {ad.get('mileage', 'Ko‘rsatilmagan')}",
-        f"⛽️ Yoqilg‘i turi: {ad.get('fuel', 'Ko‘rsatilmagan')}",
-        f"🎨 Rangi: {ad.get('color') or 'Ko‘rsatilmagan'}",
-        f"🚗 Kuzov: {ad.get('body') or 'Ko‘rsatilmagan'}",
-        f"⚙️ Uzatma: {ad.get('drive') or 'Ko‘rsatilmagan'}",
-        f"🎨 Kraska holati: {ad.get('paint', 'Ko‘rsatilmagan')}",
-        f"💰 Narxi: {ad.get('price', 'Kelishiladi')} {currency}",
-    ]
+    text = (
+        f"🚗❤️‍🔥 #{re.sub(r'[^A-Za-zА-Яа-яЁё0-9]', '', ad['model'].split()[0])} "
+        f"{ad['model']} SOTILADI!\n"
+        f"📅 Ishlab chiqarilgan yili: {ad['year']}-yil\n"
+        f"🔢 Pozitsiya / Turi: {ad['position']}\n"
+        f"🛣 Yurgan masofasi: {ad['mileage']}\n"
+        f"⛽️ Yoqilg‘i turi: {ad['fuel']}\n"
+        f"🎨 Rangi: {ad['color']}\n"
+        f"🎨 Kraska holati: {ad['paint']}\n"
+        f"💰 Narxi: {ad['price']} {ad['currency']}\n"
+    )
     if extra:
-        lines += ["", "✏️ Qo‘shimcha ma’lumot:", extra]
-    lines += ["", f"📍 Manzil: {ad.get('location', 'Ko‘rsatilmagan')}", "", f"📞 Aloqa uchun: {ad.get('phone', 'Ko‘rsatilmagan')}", "", "⤵️⤵️⤵️⤵️⤵️⤵️", "", "DenovAvtoSavdo"]
-    return "\n".join(lines)
+        text += f"\n✏️ Qo‘shimcha ma’lumot:\n{extra}\n"
+    text += (
+        f"\n📍 Manzil: {ad['location']}\n\n"
+        f"📞 Aloqa uchun: {ad['phone']}\n\n"
+        "📌 Biz bilan tez va oson soting❗️\n"
+        "👇👇👇👇👇 (E’lon berish bepul!)\n\n"
+        "📱 @Denov_avto_savdo\n"
+        "💬 @Denov_avto_savdo_chat"
+    )
+    return text
 
 
 async def user_ad_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -728,6 +801,11 @@ async def admin_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not ad:
         await query.message.reply_text("E’lon topilmadi.")
         return
+    if ad["status"] != "waiting_admin":
+        await query.message.reply_text(
+            f"ℹ️ Bu e’lon bo‘yicha qaror avval qabul qilingan. Joriy holati: {ad['status']}"
+        )
+        return
     if action == "adminreject":
         with db() as con:
             con.execute("UPDATE ads SET status='rejected' WHERE id=?", (ad_id,))
@@ -776,6 +854,10 @@ async def menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     ensure_user(user_id)
 
+    if text == BACK_TEXT:
+        return await back_step(update, context)
+    if text == RESTART_TEXT:
+        return await begin_ad(update, context)
     if text == CANCEL_TEXT:
         return await cancel(update, context)
 
@@ -833,39 +915,42 @@ def main():
     init_db()
     app = Application.builder().token(BOT_TOKEN).build()
 
-    # Navigatsiya va menyu tugmalari suhbatning barcha bosqichlarida ishlaydi.
-    active_menu = filters.Regex(r"^(⬅️ Orqaga qaytish|🔄 Boshidan boshlash|❌ Bekor qilish|🚘 E’lon berish|📋 Mening e’lonlarim|📜 E’lon berish shartlari|👨‍💻 Admin bilan bog‘lanish|👥 Taklif havolam)$")
-    state_handlers = {
-        MODEL: get_model, YEAR: get_year, POSITION: get_position, ENGINE: get_engine,
-        TRANSMISSION: get_transmission, MILEAGE: get_mileage, FUEL: get_fuel,
-        COLOR: get_color, BODY: get_body, DRIVE: get_drive, PAINT: get_paint,
-        PRICE: get_price, EXTRA: get_extra, LOCATION: get_location, PHONE: get_phone,
-        PHOTOS: get_photos,
-    }
-    states = {}
-    for state, handler in state_handlers.items():
-        states[state] = [MessageHandler(active_menu, nav_or_menu)]
-        if state == PHOTOS:
-            states[state].append(MessageHandler(filters.PHOTO, get_photos))
-            states[state].append(MessageHandler(filters.TEXT & ~filters.COMMAND, get_photos))
-        else:
-            states[state].append(MessageHandler(filters.TEXT & ~filters.COMMAND, handler))
-    states[CURRENCY] = [
-        MessageHandler(active_menu, nav_or_menu),
-        CallbackQueryHandler(get_currency, pattern=r"^currency_(UZS|USD)$"),
-    ]
-    states[REVIEW] = [
-        MessageHandler(active_menu, nav_or_menu),
-        CallbackQueryHandler(user_ad_decision, pattern=r"^user(confirm|cancel)_\d+$"),
-    ]
+    # Menyu tugmalari suhbatning har qanday bosqichida ishlasin.
+    active_menu = filters.Regex(r"^(⬅️ Orqaga qaytish|🔄 Boshidan boshlash|❌ Bekor qilish|🚘 E’lon berish|📋 Mening e’lonlarim|📜 E’lon berish shartlari|👨‍💻 Admin bilan bog‘lanish)$")
     conv = ConversationHandler(
-        entry_points=[MessageHandler(filters.Regex(r"^🚘 E’lon berish$"), begin_ad)],
-        states=states,
-        fallbacks=[CommandHandler("cancel", cancel)],
+        entry_points=[
+            CommandHandler("start", start),
+            MessageHandler(filters.Regex(r"^🚘 E’lon berish$"), begin_ad),
+        ],
+        states={
+            MODEL: [MessageHandler(active_menu, menu_handler), MessageHandler(filters.TEXT & ~filters.COMMAND, get_model)],
+            YEAR: [MessageHandler(active_menu, menu_handler), MessageHandler(filters.TEXT & ~filters.COMMAND, get_year)],
+            POSITION: [MessageHandler(active_menu, menu_handler), MessageHandler(filters.TEXT & ~filters.COMMAND, get_position)],
+            MILEAGE: [MessageHandler(active_menu, menu_handler), MessageHandler(filters.TEXT & ~filters.COMMAND, get_mileage)],
+            FUEL: [MessageHandler(active_menu, menu_handler), MessageHandler(filters.TEXT & ~filters.COMMAND, get_fuel)],
+            COLOR: [MessageHandler(active_menu, menu_handler), MessageHandler(filters.TEXT & ~filters.COMMAND, get_color)],
+            PAINT: [MessageHandler(active_menu, menu_handler), MessageHandler(filters.TEXT & ~filters.COMMAND, get_paint)],
+            PRICE: [MessageHandler(active_menu, menu_handler), MessageHandler(filters.TEXT & ~filters.COMMAND, get_price)],
+            CURRENCY: [MessageHandler(active_menu, menu_handler), CallbackQueryHandler(get_currency, pattern=r"^currency_(UZS|USD)$")],
+            EXTRA: [MessageHandler(active_menu, menu_handler), MessageHandler(filters.TEXT & ~filters.COMMAND, get_extra)],
+            LOCATION: [MessageHandler(active_menu, menu_handler), MessageHandler(filters.TEXT & ~filters.COMMAND, get_location)],
+            PHONE: [MessageHandler(active_menu, menu_handler), MessageHandler(filters.TEXT & ~filters.COMMAND, get_phone)],
+            PHOTOS: [
+                MessageHandler(active_menu, menu_handler),
+                CallbackQueryHandler(photos_done_callback, pattern=r"^photos_done$"),
+                MessageHandler(filters.PHOTO, get_photos),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, get_photos),
+            ],
+            REVIEW: [MessageHandler(active_menu, menu_handler), CallbackQueryHandler(user_ad_decision, pattern=r"^user(confirm|cancel)_\d+$")],
+        },
+        fallbacks=[
+            CommandHandler("start", start),
+            CommandHandler("cancel", cancel),
+            MessageHandler(filters.Regex(r"^❌ Bekor qilish$"), cancel),
+        ],
         allow_reentry=True,
     )
 
-    app.add_handler(CommandHandler("start", start))
     app.add_handler(conv)
     app.add_handler(CallbackQueryHandler(check_access_button, pattern=r"^check_access$"))
     app.add_handler(CallbackQueryHandler(admin_decision, pattern=r"^admin(approve|reject)_\d+$"))
