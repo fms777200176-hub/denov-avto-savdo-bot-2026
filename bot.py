@@ -43,9 +43,9 @@ MAIN_CHANNEL_URL = os.getenv(
 POST_CHANNEL = MAIN_CHANNEL
 
 # Takliflar hisoblanadigan muhokama guruhi
-GROUP_ID = os.getenv("GROUP_ID", "@Denov_avto_savdo_chat").strip()
+GROUP_ID = os.getenv("GROUP_ID", "@SurxonAvtoMarket").strip()
 GROUP_URL = os.getenv(
-    "GROUP_URL", "https://t.me/Denov_avto_savdo_chat"
+    "GROUP_URL", "https://t.me/SurxonAvtoMarket"
 ).strip()
 
 # Hozircha 5 ta a’zo taklif qilish sharti o‘chirilgan; keyin qo‘shish mumkin.
