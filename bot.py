@@ -524,7 +524,7 @@ PROMPTS = {
     CURRENCY: "💱 <b>VALYUTANI TANLANG</b>\n👇 Pastdagi tugmalardan tanlang.",
     EXTRA: "✏️ <b>QO‘SHIMCHA MA’LUMOT YOZING</b>\nMa’lumot bo‘lmasa, «Yo‘q» deb yuboring.",
     LOCATION: "📍 <b>MANZILNI YOZING</b>\nMasalan: Surxondaryo, Denov",
-    PHONE: "📞 <b>TELEFON RAQAMINGIZNI YOZING</b>\nMasalan: +998900722406",
+    PHONE: "📞 <b>TELEFON RAQAMINGIZNI YOZING</b>\nMasalan: +998901234567",
     PHOTOS: "🖼 <b>AVTOMOBIL RASMLARINI YUBORING</b>\n1 tadan 10 tagacha rasm yuborishingiz mumkin. Tugagach, «✅ Rasmlar tayyor» tugmasini bosing.",
 }
 
