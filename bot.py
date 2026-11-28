@@ -320,7 +320,7 @@ async def accept_terms_button(update: Update, context: ContextTypes.DEFAULT_TYPE
     ensure_user(q.from_user.id)
     with db() as con:
         con.execute("UPDATE users SET terms_accepted=1 WHERE user_id=?", (q.from_user.id,))
-    await q.message.reply_text("✅ Shartlarga roziligingiz saqlandi.\n👇 Pastdagi menyudan kerakli bo‘limni tanlang.", reply_markup=main_menu())
+    await q.message.reply_text("✅ <b>SHARTLARGA ROZILIGINGIZ SAQLANDI</b>\n👇 Pastdagi menyudan kerakli bo‘limni tanlang.", reply_markup=main_menu(), parse_mode="HTML")
 
 
 async def get_personal_invite(update, context):
@@ -505,62 +505,70 @@ NAV_KEYBOARD = ReplyKeyboardMarkup(
 )
 
 PROMPTS = {
-    MODEL: "🚘 *AVTOMOBIL MARKASI VA MODELINI YOZING*\nMasalan: Chevrolet Matiz",
-    YEAR: "📅 Ishlab chiqarilgan yilini yozing. Masalan: 2011",
-    POSITION: "🔢 Pozitsiyasini yozing. Masalan: 1-pozitsiya yoki Standart",
-    ENGINE: "⚙️ Dvigatel hajmini yozing. Masalan: 0.8 yoki 1.5",
-    TRANSMISSION: "⚙️ Uzatish qutisini yozing. Masalan: Mexanika yoki Avtomat",
-    MILEAGE: "🛣 Yurgan masofasini yozing. Masalan: 161 000 km",
-    FUEL: "⛽️ Yoqilg‘i turini yozing. Masalan: Benzin, Gaz yoki Metan",
-    COLOR: "🎨 Rangini yozing. Bilinmasa: Ko‘rsatilmagan",
-    BODY: "🚗 Kuzov turini yozing. Masalan: Xetchbek, Sedan yoki Universal",
-    DRIVE: "⚙️ Uzatmasini yozing. Masalan: Oldi yoki To‘liq",
-    PAINT: "🎨 Kraska holatini yozing. Masalan: Toza yoki Kraskasi bor",
-    PRICE: "💰 *NARXINI YOZING*\nMasalan: *45 mln so‘m* yoki *9300 $*",
-    CURRENCY: "💱 *VALYUTANI TANLANG*",
-    EXTRA: "✏️ Qo‘shimcha ma’lumot yozing yoki “Yo‘q” deb yuboring.",
-    LOCATION: "📍 Manzilni yozing. Masalan: Surxondaryo, Sariosiyo tumani",
-    PHONE: "📞 Telefon raqamingizni yozing. Masalan: +998900722406",
-    PHOTOS: "🖼 Avtomobil rasmlarini yuboring. Bir nechta rasm yuborishingiz mumkin.\nRasmlar tugagach, “Rasmlar tayyor” deb yozing.",
+    MODEL: "🚘 <b>AVTOMOBIL MARKASI VA MODELINI YOZING</b>\nMasalan: Chevrolet Matiz",
+    YEAR: "📅 <b>ISHLAB CHIQARILGAN YILINI TANLANG</b>\nPastdagi tugmalardan yilni tanlang yoki yozib yuboring.",
+    POSITION: "🔢 <b>AVTOMOBIL POZITSIYASINI TANLANG</b>",
+    ENGINE: "⚙️ <b>DVIGATEL HAJMINI TANLANG</b>",
+    TRANSMISSION: "⚙️ <b>UZATISH QUTISINI TANLANG</b>",
+    MILEAGE: "🛣 <b>YURGAN MASOFASINI YOZING</b>\nMasalan: 161 000 km",
+    FUEL: "⛽️ <b>YOQILG‘I TURINI TANLANG</b>",
+    COLOR: "🎨 <b>AVTOMOBIL RANGINI YOZING</b>\nMasalan: Oq. Bilinmasa: Ko‘rsatilmagan",
+    BODY: "🚗 <b>KUZOV TURINI TANLANG</b>",
+    DRIVE: "⚙️ <b>UZATMASINI TANLANG</b>",
+    PAINT: "🎨 <b>KRASKA HOLATINI TANLANG</b>",
+    PRICE: "💰 <b>NARXINI YOZING</b>\nMasalan: 45 mln so‘m yoki 9300 $",
+    CURRENCY: "💱 <b>VALYUTANI TANLANG</b>",
+    EXTRA: "✏️ <b>QO‘SHIMCHA MA’LUMOT YOZING</b>\nMa’lumot bo‘lmasa, «Yo‘q» deb yuboring.",
+    LOCATION: "📍 <b>MANZILNI YOZING</b>\nMasalan: Surxondaryo, Denov",
+    PHONE: "📞 <b>TELEFON RAQAMINGIZNI YOZING</b>\nMasalan: +998900722406",
+    PHOTOS: "🖼 <b>AVTOMOBIL RASMLARINI YUBORING</b>\n1 tadan 10 tagacha rasm yuborishingiz mumkin. Tugagach, «✅ Rasmlar tayyor» tugmasini bosing.",
 }
 
 PREVIOUS = {
     YEAR: MODEL, POSITION: YEAR, ENGINE: POSITION, TRANSMISSION: ENGINE,
     MILEAGE: TRANSMISSION, FUEL: MILEAGE, COLOR: FUEL, BODY: COLOR,
-    DRIVE: BODY, PAINT: DRIVE, PRICE: PAINT, CURRENCY: PRICE,
-    EXTRA: CURRENCY, LOCATION: EXTRA, PHONE: LOCATION, PHOTOS: PHONE,
+    DRIVE: BODY, PAINT: DRIVE, CURRENCY: PAINT, PRICE: CURRENCY,
+    EXTRA: PRICE, LOCATION: EXTRA, PHONE: LOCATION, PHOTOS: PHONE,
     REVIEW: PHOTOS,
 }
 
+CHOICES = {
+    YEAR: [str(y) for y in range(1990, 2028)],
+    POSITION: ["1-pozitsiya", "2-pozitsiya", "3-pozitsiya", "4-pozitsiya", "5-pozitsiya", "Standart", "Full", "LT", "LS", "Boshqa"],
+    ENGINE: ["0.8", "1.0", "1.2", "1.3", "1.4", "1.5", "1.6", "1.8", "2.0", "2.2", "2.4", "2.5", "3.0", "3.5", "4.0", "Boshqa"],
+    TRANSMISSION: ["Mexanika", "Avtomat", "Variator (CVT)", "Robot", "DSG", "Tiptronik", "Boshqa"],
+    FUEL: ["Benzin", "Metan", "Propan", "Elektr", "Gibrid", "Benzin + Metan", "Benzin + Propan", "Boshqa"],
+    BODY: ["Sedan", "Xetchbek", "Universal", "Krossover", "SUV", "Kupe", "Miniven", "Pikap", "Kabriolet", "Liftbek", "Boshqa"],
+    DRIVE: ["Oldi", "Orqa", "To‘liq"],
+    PAINT: ["Toza", "Kraskasi bor", "Qisman bo‘yalgan", "To‘liq bo‘yalgan", "Pyatno bor", "Ko‘rsatilmagan"],
+    CURRENCY: ["🇺🇿 So‘m", "🇺🇸 Dollar"],
+}
+
+
 def step_keyboard(state):
-    choices = {
-        YEAR: [str(y) for y in range(1990, 2028)],
-        POSITION: ["1-pozitsiya", "2-pozitsiya", "3-pozitsiya", "4-pozitsiya", "5-pozitsiya", "Standart", "Full", "LT", "LS", "Boshqa"],
-        ENGINE: ["0.8", "1.0", "1.2", "1.3", "1.4", "1.5", "1.6", "1.8", "2.0", "2.2", "2.4", "2.5", "3.0", "3.5", "4.0", "Boshqa"],
-        TRANSMISSION: ["Mexanika", "Avtomat", "Variator (CVT)", "Robot", "DSG", "Tiptronik", "Boshqa"],
-        FUEL: ["Benzin", "Metan", "Propan", "Elektr", "Gibrid", "Benzin + Metan", "Benzin + Propan", "Boshqa"],
-        BODY: ["Sedan", "Xetchbek", "Universal", "Krossover", "SUV", "Kupe", "Miniven", "Pikap", "Kabriolet", "Liftbek", "Boshqa"],
-        DRIVE: ["Oldi", "Orqa", "To‘liq"],
-        PAINT: ["Toza", "Kraskasi bor", "Qisman bo‘yalgan", "To‘liq bo‘yalgan", "Pyatno bor", "Ko‘rsatilmagan"],
-    }
+    rows = []
+    options = CHOICES.get(state, [])
+    # Yillarni ixcham, qolgan tanlovlarni o‘qishga qulay 2 ustunda chiqaramiz.
+    width = 4 if state == YEAR else 2
+    for i in range(0, len(options), width):
+        rows.append([KeyboardButton(x) for x in options[i:i + width]])
     if state == PHOTOS:
-        return ReplyKeyboardMarkup([["✅ Rasmlar tayyor"], ["📸 Hali tayyor emas, yana rasm yuboraman"], [BACK_TEXT, RESTART_TEXT], [BOT_RESTART_TEXT]], resize_keyboard=True, is_persistent=True)
-    if state in choices:
-        rows = [choices[state][i:i+3] for i in range(0, len(choices[state]), 3)]
-        rows += [[BACK_TEXT, RESTART_TEXT], [BOT_RESTART_TEXT]]
-        return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True)
-    return NAV_KEYBOARD
+        rows = [[KeyboardButton("✅ Rasmlar tayyor")], [KeyboardButton("📸 Hali tayyor emas, yana rasm yuboraman")]]
+    rows += [[KeyboardButton(BACK_TEXT), KeyboardButton(RESTART_TEXT)], [KeyboardButton(BOT_RESTART_TEXT)]]
+    return ReplyKeyboardMarkup(
+        rows, resize_keyboard=True, one_time_keyboard=False,
+        is_persistent=True, selective=False,
+    )
 
 
 async def ask_step(message, context, state, extra_text=None):
     context.user_data["step"] = state
     text = extra_text or PROMPTS[state]
-    if state == CURRENCY:
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🇺🇿 So‘m", callback_data="currency_UZS"), InlineKeyboardButton("🇺🇸 Dollar", callback_data="currency_USD")]])
-        await message.reply_text(text, reply_markup=keyboard, parse_mode="Markdown")
-        await message.reply_text("⬇️", reply_markup=NAV_KEYBOARD)
-    else:
-        await message.reply_text(text, reply_markup=step_keyboard(state), parse_mode="Markdown")
+    await message.reply_text(
+        text,
+        reply_markup=step_keyboard(state),
+        parse_mode="HTML",
+    )
 
 async def begin_ad(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
@@ -625,53 +633,70 @@ async def get_year(update, context):
     current_ad(context)["year"] = value
     await ask_step(update.message, context, POSITION); return POSITION
 
+async def save_choice(update, context, field, state, next_state):
+    value = (update.message.text or "").strip()
+    if value == "Boshqa" and state in (POSITION, ENGINE, TRANSMISSION, FUEL, BODY):
+        context.user_data.setdefault("awaiting_custom", {})[state] = True
+        await update.message.reply_text("✍️ <b>O‘zingizning variantingizni yozing:</b>", parse_mode="HTML", reply_markup=NAV_KEYBOARD)
+        return state
+    if context.user_data.get("awaiting_custom", {}).pop(state, False):
+        if not value:
+            await update.message.reply_text("Qiymat bo‘sh bo‘lmasin. Qayta yozing.", reply_markup=NAV_KEYBOARD)
+            context.user_data.setdefault("awaiting_custom", {})[state] = True
+            return state
+    current_ad(context)[field] = value
+    await ask_step(update.message, context, next_state)
+    return next_state
+
 async def get_position(update, context):
-    current_ad(context)["position"] = update.message.text.strip()
-    await ask_step(update.message, context, ENGINE); return ENGINE
+    return await save_choice(update, context, "position", POSITION, ENGINE)
 
 async def get_engine(update, context):
-    current_ad(context)["engine"] = update.message.text.strip()
-    await ask_step(update.message, context, TRANSMISSION); return TRANSMISSION
+    return await save_choice(update, context, "engine", ENGINE, TRANSMISSION)
 
 async def get_transmission(update, context):
-    current_ad(context)["transmission"] = update.message.text.strip()
-    await ask_step(update.message, context, MILEAGE); return MILEAGE
+    return await save_choice(update, context, "transmission", TRANSMISSION, MILEAGE)
 
 async def get_mileage(update, context):
     current_ad(context)["mileage"] = update.message.text.strip()
     await ask_step(update.message, context, FUEL); return FUEL
 
 async def get_fuel(update, context):
-    current_ad(context)["fuel"] = update.message.text.strip()
-    await ask_step(update.message, context, COLOR); return COLOR
+    return await save_choice(update, context, "fuel", FUEL, COLOR)
 
 async def get_color(update, context):
     current_ad(context)["color"] = update.message.text.strip()
     await ask_step(update.message, context, BODY); return BODY
 
 async def get_body(update, context):
-    current_ad(context)["body"] = update.message.text.strip()
-    await ask_step(update.message, context, DRIVE); return DRIVE
+    return await save_choice(update, context, "body", BODY, DRIVE)
 
 async def get_drive(update, context):
-    current_ad(context)["drive"] = update.message.text.strip()
-    await ask_step(update.message, context, PAINT); return PAINT
+    return await save_choice(update, context, "drive", DRIVE, PAINT)
 
 async def get_paint(update, context):
-    current_ad(context)["paint"] = update.message.text.strip()
-    await ask_step(update.message, context, PRICE); return PRICE
-
-async def get_price(update, context):
-    current_ad(context)["price"] = update.message.text.strip()
-    context.user_data["step"] = CURRENCY
-    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🇺🇿 So‘m", callback_data="currency_UZS"), InlineKeyboardButton("🇺🇸 Dollar", callback_data="currency_USD")]])
-    await update.message.reply_text("💱 *VALYUTANI TANLANG*", reply_markup=keyboard, parse_mode="Markdown")
-    return CURRENCY
+    return await save_choice(update, context, "paint", PAINT, CURRENCY)
 
 async def get_currency(update, context):
-    query = update.callback_query; await query.answer()
-    current_ad(context)["currency"] = "so‘m" if query.data == "currency_UZS" else "dollar"
-    await ask_step(query.message, context, EXTRA); return EXTRA
+    value = (update.message.text or "").strip()
+    if value == "🇺🇿 So‘m":
+        current_ad(context)["currency"] = "so‘m"
+    elif value == "🇺🇸 Dollar":
+        current_ad(context)["currency"] = "dollar"
+    else:
+        await update.message.reply_text("Valyutani pastdagi tugmalardan tanlang.", reply_markup=step_keyboard(CURRENCY))
+        return CURRENCY
+    await ask_step(update.message, context, PRICE)
+    return PRICE
+
+async def get_price(update, context):
+    value = (update.message.text or "").strip()
+    if not value:
+        await update.message.reply_text("Narxni kiriting. Masalan: 45 mln so‘m yoki 9300 $", reply_markup=NAV_KEYBOARD)
+        return PRICE
+    current_ad(context)["price"] = value
+    await ask_step(update.message, context, EXTRA)
+    return EXTRA
 
 async def get_extra(update, context):
     value = update.message.text.strip()
@@ -724,7 +749,7 @@ def format_ad(ad):
     currency_label = "$" if currency in ("dollar", "USD", "$") else "so‘m"
     extra = ad.get("extra", "")
     lines = [
-        f"🚗❤️‍🔥 {model} SOTILADI!",
+        f"🚗🔥 {model} SOTILADI!",
         f"📅 Ishlab chiqarilgan yili: {ad.get('year', 'Ko‘rsatilmagan')}-yil ({position})",
         f"⚙️ Dvigatel hajmi: {ad.get('engine') or 'Ko‘rsatilmagan'}",
         f"⚙️ Uzatish qutisi: {ad.get('transmission') or 'Ko‘rsatilmagan'}",
@@ -767,9 +792,9 @@ async def user_ad_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.reply_text("⚠️ Bu e’lon allaqachon yuborilmoqda yoki bekor qilingan.")
             return ConversationHandler.END
     admin_caption = (
-        f"🆕 *YANGI E’LON №{ad_id}*\\n"
-        f"👤 Yuboruvchi ID: `{ad['user_id']}`\\n"
-        f"📅 Sana: {ad['created_at']}\\n\\n"
+        f"🆕 *YANGI E’LON №{ad_id}*\n"
+        f"👤 Yuboruvchi ID: `{ad['user_id']}`\n"
+        f"📅 Sana: {ad['created_at']}\n\n"
         + format_ad(dict(ad))
     )
     keyboard = InlineKeyboardMarkup([
@@ -791,7 +816,7 @@ async def user_ad_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
         with db() as con:
             con.execute("UPDATE ads SET status='waiting_admin' WHERE id=? AND status='sending_admin'", (ad_id,))
         await query.message.reply_text(
-            "✅ *E’LONINGIZ ADMIN TEKSHIRUVIGA YUBORILDI!*\\nTasdiqlansa, kanalga joylanadi.",
+            "✅ *E’LONINGIZ ADMIN TEKSHIRUVIGA YUBORILDI!*\nTasdiqlansa, kanalga joylanadi.",
             reply_markup=main_menu(), parse_mode="Markdown",
         )
     except TelegramError as e:
@@ -833,7 +858,7 @@ async def admin_edit_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not ad or ad["status"] != "waiting_admin":
         await q.message.reply_text("⚠️ E’lon tahrirlash uchun mavjud emas."); return
     context.user_data["admin_edit_ad_id"] = ad_id
-    await q.message.reply_text(f"✏️ *№{ad_id} E’LONNI TAHRIRLASH*\\nKerakli maydonni tanlang. O‘zgarishlar darhol bazaga saqlanadi.", reply_markup=admin_edit_keyboard(ad_id), parse_mode="Markdown")
+    await q.message.reply_text(f"✏️ *№{ad_id} E’LONNI TAHRIRLASH*\nKerakli maydonni tanlang. O‘zgarishlar darhol bazaga saqlanadi.", reply_markup=admin_edit_keyboard(ad_id), parse_mode="Markdown")
 
 
 async def admin_edit_field(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -948,7 +973,7 @@ async def admin_reject_reason(update: Update, context: ContextTypes.DEFAULT_TYPE
         owner = con.execute("SELECT user_id FROM ads WHERE id=?", (ad_id,)).fetchone()
     await update.message.reply_text(f"❌ №{ad_id} e’lon rad etildi. Sabab saqlandi.")
     try:
-        await context.bot.send_message(owner["user_id"], f"❌ *E’LONINGIZ RAD ETILDI*\\n\\n📝 *Sabab:* {reason}", parse_mode="Markdown")
+        await context.bot.send_message(owner["user_id"], f"❌ *E’LONINGIZ RAD ETILDI*\n\n📝 *Sabab:* {reason}", parse_mode="Markdown")
     except TelegramError:
         pass
 
@@ -986,7 +1011,7 @@ async def admin_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
             con.execute("UPDATE ads SET status='posted', channel_message_id=? WHERE id=?", (msg_id, ad_id))
         await query.message.reply_text(f"✅ №{ad_id} e’lon kanalga joylandi.")
         try:
-            await context.bot.send_message(ad["user_id"], f"🎉 *E’LONINGIZ TASDIQLANDI!*\\nKanalimizda joylandi: {MAIN_CHANNEL_URL}", parse_mode="Markdown")
+            await context.bot.send_message(ad["user_id"], f"🎉 *E’LONINGIZ TASDIQLANDI!*\nKanalimizda joylandi: {MAIN_CHANNEL_URL}", parse_mode="Markdown")
         except TelegramError:
             pass
     except TelegramError as e:
@@ -1099,7 +1124,7 @@ def main():
             states[state].append(MessageHandler(filters.TEXT & ~filters.COMMAND, handler))
     states[CURRENCY] = [
         MessageHandler(active_menu, nav_or_menu),
-        CallbackQueryHandler(get_currency, pattern=r"^currency_(UZS|USD)$"),
+        MessageHandler(filters.TEXT & ~filters.COMMAND, get_currency),
     ]
     states[REVIEW] = [
         MessageHandler(active_menu, nav_or_menu),
