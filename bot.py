@@ -1103,7 +1103,10 @@ async def admin_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
             con.execute("UPDATE ads SET status='posted', channel_message_id=? WHERE id=?", (msg_id, ad_id))
         await query.message.reply_text(f"✅ №{ad_id} e’lon kanalga joylandi.")
         try:
-            await context.bot.send_message(ad["user_id"], f"🎉 *E’LONINGIZ TASDIQLANDI!*\nKanalimizda joylandi: {MAIN_CHANNEL_URL}", parse_mode="Markdown")
+            await context.bot.send_message(
+    chat_id=user_id,
+    text="🎉 E’LONINGIZ TASDIQLANDI!\n✅ E’loningiz kanalimizga muvaffaqiyatli joylandi."
+)
         except TelegramError:
             pass
     except TelegramError as e:
