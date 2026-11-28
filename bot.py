@@ -2,6 +2,8 @@ import os
 import re
 import sqlite3
 import logging
+import json
+from html import escape
 from datetime import datetime
 
 from telegram import (
@@ -107,6 +109,8 @@ def init_db():
                 photos TEXT, status TEXT DEFAULT 'draft',
                 channel_message_id INTEGER,
                 rejection_reason TEXT,
+                custom_caption TEXT,
+                custom_entities TEXT,
                 created_at TEXT
             )
         """)
@@ -115,7 +119,7 @@ def init_db():
         if "terms_accepted" not in user_columns:
             con.execute("ALTER TABLE users ADD COLUMN terms_accepted INTEGER NOT NULL DEFAULT 0")
         existing = {row[1] for row in con.execute("PRAGMA table_info(ads)").fetchall()}
-        for column in ("engine", "transmission", "body", "drive", "rejection_reason"):
+        for column in ("engine", "transmission", "body", "drive", "rejection_reason", "custom_caption", "custom_entities"):
             if column not in existing:
                 con.execute(f"ALTER TABLE ads ADD COLUMN {column} TEXT")
         con.execute("""
@@ -506,18 +510,18 @@ NAV_KEYBOARD = ReplyKeyboardMarkup(
 
 PROMPTS = {
     MODEL: "🚘 <b>AVTOMOBIL MARKASI VA MODELINI YOZING</b>\nMasalan: Chevrolet Matiz",
-    YEAR: "📅 <b>ISHLAB CHIQARILGAN YILINI TANLANG</b>\nPastdagi tugmalardan yilni tanlang yoki yozib yuboring.",
-    POSITION: "🔢 <b>AVTOMOBIL POZITSIYASINI TANLANG</b>",
-    ENGINE: "⚙️ <b>DVIGATEL HAJMINI TANLANG</b>",
-    TRANSMISSION: "⚙️ <b>UZATISH QUTISINI TANLANG</b>",
+    YEAR: "📅 <b>ISHLAB CHIQARILGAN YILINI TANLANG</b>\n👇 Pastdagi tugmalardan yilni tanlang yoki yozib yuboring.",
+    POSITION: "🔢 <b>AVTOMOBIL POZITSIYASINI TANLANG</b>\n👇 Pastdagi tugmalardan tanlang yoki yozib yuboring.",
+    ENGINE: "⚙️ <b>DVIGATEL HAJMINI TANLANG</b>\n👇 Pastdagi tugmalardan tanlang yoki yozib yuboring.",
+    TRANSMISSION: "⚙️ <b>UZATISH QUTISINI TANLANG</b>\n👇 Pastdagi tugmalardan tanlang yoki yozib yuboring.",
     MILEAGE: "🛣 <b>YURGAN MASOFASINI YOZING</b>\nMasalan: 161 000 km",
-    FUEL: "⛽️ <b>YOQILG‘I TURINI TANLANG</b>",
+    FUEL: "⛽️ <b>YOQILG‘I TURINI TANLANG</b>\n👇 Pastdagi tugmalardan tanlang yoki yozib yuboring.",
     COLOR: "🎨 <b>AVTOMOBIL RANGINI YOZING</b>\nMasalan: Oq. Bilinmasa: Ko‘rsatilmagan",
-    BODY: "🚗 <b>KUZOV TURINI TANLANG</b>",
-    DRIVE: "⚙️ <b>UZATMASINI TANLANG</b>",
-    PAINT: "🎨 <b>KRASKA HOLATINI TANLANG</b>",
+    BODY: "🚗 <b>KUZOV TURINI TANLANG</b>\n👇 Pastdagi tugmalardan tanlang yoki yozib yuboring.",
+    DRIVE: "⚙️ <b>UZATMASINI TANLANG</b>\n👇 Pastdagi tugmalardan tanlang yoki yozib yuboring.",
+    PAINT: "🎨 <b>KRASKA HOLATINI TANLANG</b>\n👇 Pastdagi tugmalardan tanlang yoki yozib yuboring.",
     PRICE: "💰 <b>NARXINI YOZING</b>\nMasalan: 45 mln so‘m yoki 9300 $",
-    CURRENCY: "💱 <b>VALYUTANI TANLANG</b>",
+    CURRENCY: "💱 <b>VALYUTANI TANLANG</b>\n👇 Pastdagi tugmalardan tanlang.",
     EXTRA: "✏️ <b>QO‘SHIMCHA MA’LUMOT YOZING</b>\nMa’lumot bo‘lmasa, «Yo‘q» deb yuboring.",
     LOCATION: "📍 <b>MANZILNI YOZING</b>\nMasalan: Surxondaryo, Denov",
     PHONE: "📞 <b>TELEFON RAQAMINGIZNI YOZING</b>\nMasalan: +998900722406",
@@ -546,26 +550,31 @@ CHOICES = {
 
 
 def step_keyboard(state):
-    rows = []
+    """Tanlovlarni xabar ostida inline tugmalarda ko‘rsatadi."""
     options = CHOICES.get(state, [])
-    # Yillarni ixcham, qolgan tanlovlarni o‘qishga qulay 2 ustunda chiqaramiz.
+    if not options:
+        if state == PHOTOS:
+            return ReplyKeyboardMarkup(
+                [[KeyboardButton("✅ Rasmlar tayyor")],
+                 [KeyboardButton("📸 Hali tayyor emas, yana rasm yuboraman")],
+                 [KeyboardButton(BACK_TEXT), KeyboardButton(RESTART_TEXT)],
+                 [KeyboardButton(BOT_RESTART_TEXT)]],
+                resize_keyboard=True, is_persistent=True,
+            )
+        return NAV_KEYBOARD
+    rows = []
     width = 4 if state == YEAR else 2
     for i in range(0, len(options), width):
-        rows.append([KeyboardButton(x) for x in options[i:i + width]])
-    if state == PHOTOS:
-        rows = [[KeyboardButton("✅ Rasmlar tayyor")], [KeyboardButton("📸 Hali tayyor emas, yana rasm yuboraman")]]
-    rows += [[KeyboardButton(BACK_TEXT), KeyboardButton(RESTART_TEXT)], [KeyboardButton(BOT_RESTART_TEXT)]]
-    return ReplyKeyboardMarkup(
-        rows, resize_keyboard=True, one_time_keyboard=False,
-        is_persistent=True, selective=False,
-    )
+        rows.append([InlineKeyboardButton(v, callback_data=f"pick_{state}_{i+j}")
+                     for j, v in enumerate(options[i:i+width])])
+    return InlineKeyboardMarkup(rows)
 
 
 async def ask_step(message, context, state, extra_text=None):
     context.user_data["step"] = state
-    text = extra_text or PROMPTS[state]
+    prompt = extra_text or PROMPTS[state]
     await message.reply_text(
-        text,
+        prompt,
         reply_markup=step_keyboard(state),
         parse_mode="HTML",
     )
@@ -621,6 +630,38 @@ async def nav_or_menu(update, context):
     if text == BOT_RESTART_TEXT:
         return await start(update, context)
     return await menu_handler(update, context)
+
+
+async def choice_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    try:
+        _, state_s, index_s = q.data.split("_")
+        state = int(state_s); index = int(index_s)
+        value = CHOICES[state][index]
+    except (ValueError, IndexError, KeyError):
+        return context.user_data.get("step", MODEL)
+
+    try:
+        await q.edit_message_reply_markup(reply_markup=None)
+    except TelegramError:
+        pass
+
+    field_next = {
+        YEAR: ("year", POSITION), POSITION: ("position", ENGINE),
+        ENGINE: ("engine", TRANSMISSION), TRANSMISSION: ("transmission", MILEAGE),
+        FUEL: ("fuel", COLOR), BODY: ("body", DRIVE), DRIVE: ("drive", PAINT),
+        PAINT: ("paint", CURRENCY), CURRENCY: ("currency", PRICE),
+    }
+    if state == POSITION and value == "Boshqa" or state == ENGINE and value == "Boshqa" or state == TRANSMISSION and value == "Boshqa" or state == FUEL and value == "Boshqa" or state == BODY and value == "Boshqa":
+        context.user_data.setdefault("awaiting_custom", {})[state] = True
+        await q.message.reply_text("✍️ <b>O‘zingizning variantingizni yozing:</b>", parse_mode="HTML", reply_markup=NAV_KEYBOARD)
+        return state
+    field, next_state = field_next[state]
+    current_ad(context)[field] = "so‘m" if value == "🇺🇿 So‘m" else "dollar" if value == "🇺🇸 Dollar" else value
+    await q.message.reply_text("✅ " + value)
+    await ask_step(q.message, context, next_state)
+    return next_state
 
 async def get_model(update, context):
     current_ad(context)["model"] = update.message.text.strip()
@@ -734,8 +775,24 @@ async def get_photos(update, context):
         ad_id = create_ad_row(update.effective_user.id, ad)
         context.user_data["pending_ad_id"] = ad_id
         preview = format_ad(ad)
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("✅ Tasdiqlash va adminga yuborish", callback_data=f"userconfirm_{ad_id}")], [InlineKeyboardButton("❌ Bekor qilish", callback_data=f"usercancel_{ad_id}")]])
-        await update.message.reply_text("📋 E’loningizni tekshiring:\n\n" + preview + "\n\nTasdiqlaysizmi?", reply_markup=keyboard)
+        # Rasmlarni ham foydalanuvchiga ko‘rsatamiz; matn va tasdiqlash tugmalari alohida xabarda.
+        photos = ad["photos"][:MAX_PHOTOS]
+        try:
+            if len(photos) == 1:
+                await context.bot.send_photo(chat_id=update.effective_chat.id, photo=photos[0], caption=preview if len(preview) <= 1024 else None)
+            else:
+                media = [InputMediaPhoto(media=fid, caption=preview if i == 0 and len(preview) <= 1024 else None)
+                         for i, fid in enumerate(photos)]
+                await context.bot.send_media_group(chat_id=update.effective_chat.id, media=media)
+            if len(preview) > 1024:
+                await context.bot.send_message(chat_id=update.effective_chat.id, text=preview)
+        except TelegramError as exc:
+            log.warning("Foydalanuvchi preview rasmlari yuborilmadi: %s", exc)
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ E’lonni yuborish", callback_data=f"userconfirm_{ad_id}")],
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data=f"usercancel_{ad_id}")],
+        ])
+        await update.message.reply_text("📋 E’LONINGIZNI TEKSHIRING. Rasmlar va e’lon matni yuqorida ko‘rsatilgan. Tasdiqlaysizmi?", reply_markup=keyboard)
         context.user_data["step"] = REVIEW
         return REVIEW
     await update.message.reply_text("📸 Rasm yuboring yoki *Rasmlar tayyor* tugmasini bosing.", reply_markup=step_keyboard(PHOTOS), parse_mode="Markdown")
@@ -743,13 +800,15 @@ async def get_photos(update, context):
 
 
 def format_ad(ad):
+    if ad.get("custom_caption"):
+        return ad["custom_caption"]
     model = ad.get("model", "Avtomobil")
     position = ad.get("position", "Ko‘rsatilmagan")
     currency = ad.get("currency", "so‘m")
     currency_label = "$" if currency in ("dollar", "USD", "$") else "so‘m"
     extra = ad.get("extra", "")
     lines = [
-        f"🚗🔥 {model} SOTILADI!",
+        f"🚗❤️‍🔥 {model} SOTILADI!",
         f"📅 Ishlab chiqarilgan yili: {ad.get('year', 'Ko‘rsatilmagan')}-yil ({position})",
         f"⚙️ Dvigatel hajmi: {ad.get('engine') or 'Ko‘rsatilmagan'}",
         f"⚙️ Uzatish qutisi: {ad.get('transmission') or 'Ko‘rsatilmagan'}",
@@ -829,23 +888,17 @@ async def user_ad_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return ConversationHandler.END
 
 
-ADMIN_EDIT_FIELDS = {
-    "model": "🚘 Marka va model", "year": "📅 Yili", "position": "🔢 Pozitsiyasi",
-    "engine": "⚙️ Dvigatel hajmi", "transmission": "⚙️ Uzatish qutisi",
-    "mileage": "🛣 Yurgan masofasi", "fuel": "⛽️ Yoqilg‘i turi", "color": "🎨 Rangi",
-    "body": "🚗 Kuzov turi", "drive": "⚙️ Uzatma", "paint": "🎨 Kraska holati",
-    "price": "💰 Narxi", "currency": "💱 Valyuta", "extra": "✏️ Qo‘shimcha ma’lumot",
-    "location": "📍 Manzil", "phone": "📞 Telefon raqami", "photos": "📸 Rasmlar",
-}
+ADMIN_EDIT_FIELDS = {"caption": "✏️ E’lon matnini to‘liq tahrirlash", "photos": "📸 Rasmlarni boshqarish"}
 
 
 def admin_edit_keyboard(ad_id):
-    rows = []
-    fields = list(ADMIN_EDIT_FIELDS.items())
-    for i in range(0, len(fields), 2):
-        rows.append([InlineKeyboardButton(ADMIN_EDIT_FIELDS[k], callback_data=f"adfield_{ad_id}_{k}") for k, _ in fields[i:i+2]])
-    rows.append([InlineKeyboardButton("↩️ Tahrirlashni yakunlash", callback_data=f"adeditdone_{ad_id}")])
-    return InlineKeyboardMarkup(rows)
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✏️ Butun matnni tahrirlash", callback_data=f"adtext_{ad_id}")],
+        [InlineKeyboardButton("📸 Rasmlarni almashtirish", callback_data=f"adphotosreplace_{ad_id}")],
+        [InlineKeyboardButton("➕ Rasm qo‘shish", callback_data=f"adphotosadd_{ad_id}")],
+        [InlineKeyboardButton("🗑 Rasmlarni o‘chirish", callback_data=f"adphotosdelete_{ad_id}")],
+        [InlineKeyboardButton("↩️ Tahrirlashni yakunlash", callback_data=f"adeditdone_{ad_id}")],
+    ])
 
 
 async def admin_edit_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -857,27 +910,56 @@ async def admin_edit_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ad, _ = get_ad(ad_id)
     if not ad or ad["status"] != "waiting_admin":
         await q.message.reply_text("⚠️ E’lon tahrirlash uchun mavjud emas."); return
+    context.user_data.pop("reject_ad_id", None)
+    context.user_data.pop("admin_edit_mode", None)
     context.user_data["admin_edit_ad_id"] = ad_id
-    await q.message.reply_text(f"✏️ *№{ad_id} E’LONNI TAHRIRLASH*\nKerakli maydonni tanlang. O‘zgarishlar darhol bazaga saqlanadi.", reply_markup=admin_edit_keyboard(ad_id), parse_mode="Markdown")
+    await q.message.reply_text(
+        f"✏️ <b>№{ad_id} E’LONNI TAHRIRLASH</b>\nKerakli amalni tanlang. Matnni bitta xabarda to‘liq almashtirishingiz mumkin.",
+        reply_markup=admin_edit_keyboard(ad_id), parse_mode="HTML")
 
 
-async def admin_edit_field(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
+async def admin_edit_text_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q=update.callback_query
     if q.from_user.id != ADMIN_ID:
         await q.answer("Bu amal faqat admin uchun.", show_alert=True); return
     await q.answer()
-    _, ad_id_s, field = q.data.split("_", 2)
-    ad_id = int(ad_id_s)
-    ad, _ = get_ad(ad_id)
+    ad_id=int(q.data.split("_")[1]); ad,_=get_ad(ad_id)
     if not ad or ad["status"] != "waiting_admin":
         await q.message.reply_text("⚠️ E’lon tahrirlash uchun mavjud emas."); return
-    context.user_data["admin_edit_ad_id"] = ad_id
-    context.user_data["admin_edit_field"] = field
-    if field == "photos":
-        context.user_data["admin_new_photos"] = []
-        await q.message.reply_text("📸 Yangi rasmlarni bittalab yuboring. Eski rasmlar yangilariga almashtiriladi. Tugatish uchun TAYYOR deb yozing.")
-    else:
-        await q.message.reply_text(f"✏️ *{ADMIN_EDIT_FIELDS[field]}* uchun yangi qiymatni yuboring:", parse_mode="Markdown")
+    context.user_data["admin_edit_ad_id"]=ad_id
+    context.user_data["admin_edit_mode"]="caption"
+    context.user_data.pop("admin_edit_photos",None)
+    text=ad["custom_caption"] or format_ad(dict(ad))
+    await q.message.reply_text(
+        "✏️ TO‘LIQ E’LON MATNINI TAHRIRLANG\nQuyidagi matnni nusxalab, xohlagancha o‘zgartiring va bitta xabar qilib yuboring. Premium emoji’larni Telegram emoji panelidan qo‘shishingiz mumkin.")
+    entities=None
+    if ad["custom_entities"]:
+        try:
+            entities=[__import__("telegram").MessageEntity.de_json(x, context.bot) for x in json.loads(ad["custom_entities"])]
+        except Exception:
+            entities=None
+    await context.bot.send_message(chat_id=q.from_user.id, text=text, entities=entities)
+
+
+async def admin_photo_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q=update.callback_query
+    if q.from_user.id != ADMIN_ID:
+        await q.answer("Bu amal faqat admin uchun.", show_alert=True); return
+    await q.answer()
+    action,ad_id_s=q.data.split("_",1); ad_id=int(ad_id_s)
+    ad,photos=get_ad(ad_id)
+    if not ad or ad["status"]!="waiting_admin":
+        await q.message.reply_text("⚠️ E’lon tahrirlash uchun mavjud emas."); return
+    if action=="adphotosdelete":
+        with db() as con: con.execute("DELETE FROM ad_photos WHERE ad_id=?",(ad_id,))
+        await q.message.reply_text("🗑 E’lon rasmlari o‘chirildi.",reply_markup=admin_edit_keyboard(ad_id)); return
+    mode="replace" if action=="adphotosreplace" else "add"
+    context.user_data["admin_edit_ad_id"]=ad_id
+    context.user_data["admin_edit_mode"]="photos_"+mode
+    context.user_data["admin_edit_photos"]=[]
+    await q.message.reply_text(
+        ("📸 Yangi rasmlarni yuboring. Ular eski rasmlarning o‘rnini egallaydi." if mode=="replace" else "➕ Qo‘shiladigan rasmlarni yuboring." )+
+        "\nTugatgach <b>TAYYOR</b> deb yozing. Ko‘pi bilan 10 ta rasm.",parse_mode="HTML")
 
 
 async def admin_edit_done(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -890,59 +972,57 @@ async def admin_edit_done(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not ad:
         await q.message.reply_text("E’lon topilmadi."); return
     context.user_data.pop("admin_edit_ad_id", None)
-    context.user_data.pop("admin_edit_field", None)
-    await q.message.reply_text(f"✅ №{ad_id} e’lon tahriri yakunlandi. Endi tasdiqlashingiz yoki rad etishingiz mumkin.", reply_markup=InlineKeyboardMarkup([
-        [InlineKeyboardButton("✏️ Yana tahrirlash", callback_data=f"adminedit_{ad_id}")],
-        [InlineKeyboardButton("✅ Tasdiqlash va kanalga joylash", callback_data=f"adminapprove_{ad_id}")],
-        [InlineKeyboardButton("❌ E’lonni rad etish", callback_data=f"adminreject_{ad_id}")],
-    ]))
+    context.user_data.pop("admin_edit_mode", None)
+    await q.message.reply_text(
+        f"✅ №{ad_id} e’lon tahriri yakunlandi. Endi tasdiqlashingiz yoki rad etishingiz mumkin.",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("✏️ Yana tahrirlash", callback_data=f"adminedit_{ad_id}")],
+            [InlineKeyboardButton("✅ Tasdiqlash va kanalga joylash", callback_data=f"adminapprove_{ad_id}")],
+            [InlineKeyboardButton("❌ E’lonni rad etish", callback_data=f"adminreject_{ad_id}")],
+        ]))
 
 
 async def admin_edit_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != ADMIN_ID:
+    if update.effective_user.id != ADMIN_ID or not update.message:
         return
-    ad_id = context.user_data.get("admin_edit_ad_id")
-    field = context.user_data.get("admin_edit_field")
-    if not ad_id or not field:
-        return
-    ad, _ = get_ad(ad_id)
-    if not ad or ad["status"] != "waiting_admin":
-        context.user_data.pop("admin_edit_field", None); return
-    if field == "photos":
-        if update.message.text and update.message.text.strip().upper() == "TAYYOR":
-            new_photos = context.user_data.get("admin_new_photos", [])
-            if not new_photos:
-                await update.message.reply_text("❌ Kamida bitta rasm yuboring."); return
+    ad_id=context.user_data.get("admin_edit_ad_id")
+    mode=context.user_data.get("admin_edit_mode")
+    if not ad_id or not mode: return
+    ad,_=get_ad(ad_id)
+    if not ad or ad["status"]!="waiting_admin":
+        context.user_data.pop("admin_edit_mode",None); return
+    if mode=="caption":
+        message_text=update.message.text or update.message.caption
+        if not message_text:
+            await update.message.reply_text("❗ To‘liq e’lon matnini matnli xabar qilib yuboring."); return
+        entities=update.message.entities if update.message.text else update.message.caption_entities
+        entity_data=[e.to_dict() for e in (entities or [])]
+        with db() as con:
+            con.execute("UPDATE ads SET custom_caption=?, custom_entities=? WHERE id=?",
+                        (message_text,json.dumps(entity_data,ensure_ascii=False),ad_id))
+        context.user_data.pop("admin_edit_mode",None)
+        await update.message.reply_text("✅ Butun e’lon matni va mavjud maxsus emoji entity’lari saqlandi.",reply_markup=admin_edit_keyboard(ad_id)); return
+    if mode.startswith("photos_"):
+        photos=context.user_data.setdefault("admin_edit_photos",[])
+        if update.message.text and update.message.text.strip().upper()=="TAYYOR":
+            if not photos:
+                await update.message.reply_text("❗ Kamida bitta rasm yuboring."); return
             with db() as con:
-                con.execute("DELETE FROM ad_photos WHERE ad_id=?", (ad_id,))
-                con.executemany("INSERT INTO ad_photos(ad_id,file_id) VALUES(?,?)", [(ad_id, fid) for fid in new_photos])
-            context.user_data.pop("admin_edit_field", None); context.user_data.pop("admin_new_photos", None)
-            await update.message.reply_text("✅ Rasmlar yangilandi va saqlandi.", reply_markup=admin_edit_keyboard(ad_id)); return
+                if mode=="photos_replace": con.execute("DELETE FROM ad_photos WHERE ad_id=?",(ad_id,))
+                existing=[r[0] for r in con.execute("SELECT file_id FROM ad_photos WHERE ad_id=?",(ad_id,)).fetchall()]
+                merged=(existing+photos)[:MAX_PHOTOS]
+                con.execute("DELETE FROM ad_photos WHERE ad_id=?",(ad_id,))
+                con.executemany("INSERT INTO ad_photos(ad_id,file_id) VALUES(?,?)",[(ad_id,x) for x in merged])
+            context.user_data.pop("admin_edit_mode",None); context.user_data.pop("admin_edit_photos",None)
+            await update.message.reply_text(f"✅ Rasmlar saqlandi ({len(merged)} ta).",reply_markup=admin_edit_keyboard(ad_id)); return
         if update.message.photo:
-            photos = context.user_data.setdefault("admin_new_photos", [])
-            if len(photos) >= MAX_PHOTOS:
-                await update.message.reply_text(f"Eng ko‘pi bilan {MAX_PHOTOS} ta rasm."); return
-            photos.append(update.message.photo[-1].file_id)
-            await update.message.reply_text(f"✅ Rasm qabul qilindi ({len(photos)}/{MAX_PHOTOS}). Davom eting yoki TAYYOR deb yozing."); return
-        await update.message.reply_text("Rasm yuboring yoki TAYYOR deb yozing."); return
-    if not update.message.text:
-        await update.message.reply_text("Iltimos, matn ko‘rinishida yangi qiymat yuboring."); return
-    value = update.message.text.strip()
-    if not value:
-        await update.message.reply_text("Bo‘sh qiymat yubormang."); return
-    if field == "currency":
-        low = value.lower()
-        if low in ("so‘m", "som", "uzs"):
-            value = "so‘m"
-        elif low in ("dollar", "$", "usd"):
-            value = "dollar"
-        else:
-            await update.message.reply_text("Valyutani 'so‘m' yoki 'dollar' deb yozing."); return
-    with db() as con:
-        con.execute(f"UPDATE ads SET {field}=? WHERE id=?", (value, ad_id))
-    context.user_data.pop("admin_edit_field", None)
-    await update.message.reply_text(f"✅ {ADMIN_EDIT_FIELDS[field]} yangilandi va saqlandi.", reply_markup=admin_edit_keyboard(ad_id))
-
+            fid=update.message.photo[-1].file_id
+            if fid not in photos:
+                if len(photos)>=MAX_PHOTOS:
+                    await update.message.reply_text("⚠️ Bir martada 10 tagacha rasm yuborish mumkin."); return
+                photos.append(fid)
+            await update.message.reply_text(f"✅ Rasm qabul qilindi ({len(photos)}/10). Davom eting yoki TAYYOR deb yozing."); return
+        await update.message.reply_text("📸 Rasm yuboring yoki TAYYOR deb yozing.")
 
 async def admin_reject_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -954,6 +1034,9 @@ async def admin_reject_start(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if not ad or ad["status"] != "waiting_admin":
         await q.message.reply_text("⚠️ Bu e’lon rad etish uchun mavjud emas."); return
     context.user_data.pop("admin_edit_field", None)
+    context.user_data.pop("admin_edit_mode", None)
+    context.user_data.pop("admin_edit_ad_id", None)
+    context.user_data.pop("admin_edit_photos", None)
     context.user_data["reject_ad_id"] = ad_id
     await q.message.reply_text(f"❌ *№{ad_id} e’lonni rad etish sababini yozing:*", parse_mode="Markdown")
 
@@ -973,7 +1056,7 @@ async def admin_reject_reason(update: Update, context: ContextTypes.DEFAULT_TYPE
         owner = con.execute("SELECT user_id FROM ads WHERE id=?", (ad_id,)).fetchone()
     await update.message.reply_text(f"❌ №{ad_id} e’lon rad etildi. Sabab saqlandi.")
     try:
-        await context.bot.send_message(owner["user_id"], f"❌ *E’LONINGIZ RAD ETILDI*\n\n📝 *Sabab:* {reason}", parse_mode="Markdown")
+        await context.bot.send_message(owner["user_id"], f"❌ <b>E’LONINGIZ RAD ETILDI</b>\n\n📝 <b>Sabab:</b> {escape(reason)}", parse_mode="HTML")
     except TelegramError:
         pass
 
@@ -990,23 +1073,32 @@ async def admin_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text("E’lon topilmadi."); return
     if ad["status"] != "waiting_admin":
         await query.message.reply_text(f"⚠️ Bu e’lon hozir '{ad['status']}' holatida."); return
+    if not photos:
+        await query.message.reply_text("⚠️ E’londa rasm yo‘q. Avval rasm qo‘shing, keyin tasdiqlang.", reply_markup=admin_edit_keyboard(ad_id)); return
     with db() as con:
         cur = con.execute("UPDATE ads SET status='publishing' WHERE id=? AND status='waiting_admin'", (ad_id,))
         if cur.rowcount != 1:
             await query.message.reply_text("⚠️ Bu e’lon boshqa jarayonda ko‘rib chiqilmoqda."); return
     caption = format_ad(dict(ad))
+    entity_json = ad["custom_entities"] if "custom_entities" in ad.keys() else None
+    caption_entities = None
+    if entity_json:
+        try:
+            caption_entities = [__import__("telegram").MessageEntity.de_json(x, context.bot) for x in json.loads(entity_json)]
+        except Exception:
+            log.exception("Maxsus emoji entity’larini tiklashda xato")
     try:
         if len(photos) == 1:
-            sent = await context.bot.send_photo(POST_CHANNEL, photos[0], caption=caption if len(caption) <= 1024 else None)
+            sent = await context.bot.send_photo(POST_CHANNEL, photos[0], caption=caption if len(caption) <= 1024 else None, caption_entities=caption_entities if len(caption) <= 1024 else None)
             msg_id = sent.message_id
             if len(caption) > 1024:
                 await context.bot.send_message(POST_CHANNEL, caption)
         else:
-            media = [InputMediaPhoto(media=fid, caption=caption if i == 0 and len(caption) <= 1024 else None) for i, fid in enumerate(photos[:10])]
+            media = [InputMediaPhoto(media=fid, caption=caption if i == 0 and len(caption) <= 1024 else None, caption_entities=caption_entities if i == 0 and len(caption) <= 1024 else None) for i, fid in enumerate(photos[:10])]
             sent_media = await context.bot.send_media_group(POST_CHANNEL, media)
             msg_id = sent_media[0].message_id
             if len(caption) > 1024:
-                await context.bot.send_message(POST_CHANNEL, caption)
+                await context.bot.send_message(POST_CHANNEL, caption, entities=caption_entities)
         with db() as con:
             con.execute("UPDATE ads SET status='posted', channel_message_id=? WHERE id=?", (msg_id, ad_id))
         await query.message.reply_text(f"✅ №{ad_id} e’lon kanalga joylandi.")
@@ -1121,9 +1213,12 @@ def main():
             states[state].append(MessageHandler(filters.PHOTO, get_photos))
             states[state].append(MessageHandler(filters.TEXT & ~filters.COMMAND, get_photos))
         else:
+            if state in CHOICES:
+                states[state].append(CallbackQueryHandler(choice_callback, pattern=rf"^pick_{state}_\d+$"))
             states[state].append(MessageHandler(filters.TEXT & ~filters.COMMAND, handler))
     states[CURRENCY] = [
         MessageHandler(active_menu, nav_or_menu),
+        CallbackQueryHandler(choice_callback, pattern=rf"^pick_{CURRENCY}_\d+$"),
         MessageHandler(filters.TEXT & ~filters.COMMAND, get_currency),
     ]
     states[REVIEW] = [
@@ -1142,7 +1237,8 @@ def main():
     app.add_handler(CallbackQueryHandler(check_access_button, pattern=r"^check_access$"))
     app.add_handler(CallbackQueryHandler(accept_terms_button, pattern=r"^accept_terms$"))
     app.add_handler(CallbackQueryHandler(admin_edit_start, pattern=r"^adminedit_\d+$"))
-    app.add_handler(CallbackQueryHandler(admin_edit_field, pattern=r"^adfield_\d+_"))
+    app.add_handler(CallbackQueryHandler(admin_edit_text_start, pattern=r"^adtext_\d+$"))
+    app.add_handler(CallbackQueryHandler(admin_photo_action, pattern=r"^adphotos(replace|add|delete)_\d+$"))
     app.add_handler(CallbackQueryHandler(admin_edit_done, pattern=r"^adeditdone_\d+$"))
     app.add_handler(CallbackQueryHandler(admin_reject_start, pattern=r"^adminreject_\d+$"))
     app.add_handler(CallbackQueryHandler(admin_decision, pattern=r"^adminapprove_\d+$"))
